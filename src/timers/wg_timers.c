@@ -16,11 +16,15 @@
 
 /* macOS (#64) and Windows (#65: 184 -> 274 Mbps on a 4 vCPU ARM64 VM):
  * their TUN paths hand over one packet at a time, so the wake was per
- * packet. */
+ * packet. On Linux the built-in TUN path's batches are large (GSO), and
+ * there the lazy wake cost peak throughput (#61). An embedder whose own
+ * TUN path hands over small batches can define this to 1 (#69). */
+#ifndef WG_TIMER_LAZY_WAKE
 #if defined(__APPLE__) || defined(_WIN32)
 #define WG_TIMER_LAZY_WAKE 1
 #else
 #define WG_TIMER_LAZY_WAKE 0
+#endif
 #endif
 
 #include "../noise/wg_noise.h"
