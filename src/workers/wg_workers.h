@@ -115,6 +115,22 @@ static inline bool wg_elem_drop_ref(_Atomic int *refs)
     return atomic_fetch_sub_explicit(refs, 1, memory_order_acq_rel) == 1;
 }
 
+/* The crypto worker for a batch read from the TUN device or the socket:
+ * one per batch, the next in turn, picked on the batch's first element
+ * (*picked starts at -1). A sleeping worker costs a wakeup — a syscall
+ * and a context switch — on the first element pushed to it, so handing
+ * out elements in turn made one wakeup per packet; handing a worker the
+ * whole batch makes one per batch, and batches still spread over the
+ * workers. Order does not depend on it: the peer's order queue keeps
+ * that. */
+static inline int batch_worker(_Atomic uint64_t *rr, int num, int *picked)
+{
+    if (*picked < 0)
+        *picked =
+            (int)(atomic_fetch_add_explicit(rr, 1, memory_order_relaxed) % (uint64_t)num);
+    return *picked;
+}
+
 static inline bool wg_elem_kill(_Atomic int *state)
 {
     int expected = WG_ELEM_UNCRYPTED;

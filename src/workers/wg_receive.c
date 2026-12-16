@@ -785,7 +785,7 @@ static void process_incoming_packet(wg_device_t *dev, uint8_t *buf, size_t pkt_l
  * On SPSC push failure, mark DEAD so sequential receiver skips it.
  * ──────────────────────────────────────── */
 static void enqueue_inbound(wg_device_t *dev, struct wg_peer *peer,
-                            wg_inbound_elem_t *elem)
+                            wg_inbound_elem_t *elem, int w)
 {
     atomic_store_explicit(&elem->state, WG_ELEM_UNCRYPTED, memory_order_relaxed);
 #if WG_SEQ_INLINE
@@ -801,8 +801,6 @@ static void enqueue_inbound(wg_device_t *dev, struct wg_peer *peer,
         return;
     }
 
-    uint64_t idx = atomic_fetch_add_explicit(&dev->rtc.recv_rr, 1, memory_order_relaxed);
-    int w = (int)(idx % (uint64_t)dev->rtc.num_recv);
 
     /* Backpressure on SPSC push: emulate wireguard-go's blocking channel.
      * Phase 1: 32 PAUSE iterations (~2µs) — fast path for transient fullness.
@@ -979,6 +977,7 @@ void *wg_worker_udp_recv(void *arg)
 
         /* Peers looked up in this batch stay in use until the exit below. */
         wg_peer_reader_enter(dev, &dev->udp_peer_gen);
+        int batch_w = -1;
 
         for (int i = 0; i < n; i++) {
             size_t pkt_len = (size_t)batch_sizes[i];
@@ -1024,7 +1023,9 @@ void *wg_worker_udp_recv(void *arg)
                 if (dev->inline_crypto) {
                     recv_elem_inline(dev, peer, elems[i]);
                 } else {
-                    enqueue_inbound(dev, peer, elems[i]);
+                    enqueue_inbound(
+                        dev, peer, elems[i],
+                        batch_worker(&dev->rtc.recv_rr, dev->rtc.num_recv, &batch_w));
                 }
                 elems[i] = NULL;
             } else if (msg_type == WG_MESSAGE_INITIATION ||
