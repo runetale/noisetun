@@ -4656,3 +4656,41 @@ CPU (idle.sh, sender / receiver, % of one CPU, mean of 3 interleaved samples eac
 | TCP 1 Gbps | 68.9/90.6 | 69.4/89.2 | 55.1/66.0 | 55.1/65.7 |
 
 Every point is within 0.7 pt on the sender and within 2.1 pt (lower) on the receiver. **Verdict: pass** on both hosts: throughput not below main, CPU within 3 pt, c6i at 8.96 Gbps.
+
+## Experiment #69: an embedder with small batches: per-batch dispatch and the lazy timer wake (2026-12-16)
+
+runetale-zig drives the device through its own TUN and bind callbacks, not the built-in Linux TUN. Its batches are what is already waiting when a read returns, up to 64, with no GSO. #8 (`perf/one-worker-per-batch`) made per-batch dispatch the default for every platform; this entry measures it in that setting, re-measures the lazy timer wake there, and turns both into defines the embedder sets, with the built-in defaults back as they were.
+
+### Why both were off on Linux
+
+- Per-batch dispatch was tried in #61 on the built-in TUN path and rejected: no change in peak throughput, CPU +1.1 at TCP 1 Gbps.
+- The lazy timer wake was rejected in #61 on EC2: −2.4% (x86) and −5.2% (Graviton) peak throughput, although CPU dropped by 5 to 26 points.
+
+#8 reversed the first without repeating the EC2 check. This entry puts the built-in default back.
+
+### Setting
+
+runetale-zig's `scripts/throughput-lab.sh`: two daemons in Docker on an M-series Mac (aarch64 Linux VM, 18 vCPU), TUN mode, ReleaseFast, iperf3 one TCP stream for 10 s, both directions. Each daemon runs 4 send + 4 recv crypto workers.
+
+### Results
+
+| | Mbps | Cores per Gbps (sender + receiver) |
+|---|---|---|
+| Elements in turn, wake per batch (before #8) | about 1,030 | 5.3 |
+| Run of 16 elements per worker | about 2,400 | 2.5 |
+| Run of 32 | about 2,860 | 2.2 |
+| Run of 64 | about 3,230 | 2.0 |
+| Run of 128 | about 3,375 | 1.9 |
+| Per batch (#8) | about 3,200 | 2.1 |
+| Per batch + lazy timer wake | about 4,300 | 1.6 |
+| wireguard-go based daemon, same setting | about 2,250 | 2.7 |
+
+Before #8, `perf` put 55–60% of the CPU in `eventfd_write` and `try_to_wake_up`, from the pushes in `wg_worker_udp_recv` and `wg_worker_tun_read`: with small batches the workers sleep between them, so each element pushed in turn woke one. After #8, the largest remaining wakeups were `wg_timers_*` → `pthread_cond_signal` from the sequential threads (about 14% on each side).
+
+### Change
+
+- `WG_DISPATCH_PER_BATCH` (default 0): `batch_worker()` picks the worker once per batch only when it is 1. With 0, each element goes to the next worker, as before #8.
+- `WG_TIMER_LAZY_WAKE` can now be defined by the embedder; the per-platform default is unchanged (1 on macOS and Windows, 0 elsewhere).
+- runetale-zig defines both to 1 for Linux.
+
+The built-in Linux path is back to its pre-#8 behavior, so the EC2 check from #61 still holds for it.
