@@ -40,6 +40,8 @@
  * Errors:
  *   WG_ERR_HANDSHAKE_STATE – handshake not in a valid state for key derivation
  *   WG_ERR_NO_MEMORY       – keypair allocation failed
+ *   WG_ERR_HYBRID_REQUIRED – the keys are classical and the peer's mode is
+ *                            HYBRID_REQUIRED; they were not kept
  */
 wg_error_t wg_begin_symmetric_session(wg_noise_handshake_t *hs, wg_noise_keypairs_t *kps,
                                       wg_index_table_t *table);

@@ -5,3 +5,9 @@
 # cannot see the kernel-side synchronisation.
 race:randombytes_linux_getrandom
 race:getrandom
+
+# Lock order timer run_lock -> static_identity.lock -> peers.lock ->
+# peer state_lock -> run_lock: the third step is up_locked() starting the
+# peers and the last is wg_peer_stop(). Both run under the device's
+# state_lock, so never at once, which TSan's lock graph does not consider.
+deadlock:up_locked

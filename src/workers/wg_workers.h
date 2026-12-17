@@ -203,7 +203,7 @@ typedef struct {
  * from the UDP receive path into the handshake worker.
  * ──────────────────────────────────────── */
 typedef struct {
-    uint32_t msg_type; /* WG_MESSAGE_INITIATION / RESPONSE / COOKIE_REPLY */
+    uint32_t msg_type; /* any type wg_handshake_message_size() knows */
     uint8_t buffer[WG_MAX_MESSAGE_SIZE];
     size_t packet_len;
     wg_endpoint_t endpoint; /* source endpoint of the packet */
@@ -320,8 +320,11 @@ wg_error_t wg_send_handshake_initiation(struct wg_peer *peer, bool is_retry);
 /*
  * Create and send a handshake response, then derive session keys.
  * Called from handshake worker after consuming an initiation.
+ * remote_kem_public is the ML-KEM key from a hybrid initiation, which gets
+ * a hybrid response; NULL for a classical one.
  */
-wg_error_t wg_send_handshake_response(struct wg_peer *peer);
+wg_error_t wg_send_handshake_response(struct wg_peer *peer,
+                                      const uint8_t *remote_kem_public);
 
 /*
  * Send a cookie reply to a handshake message that failed MAC2

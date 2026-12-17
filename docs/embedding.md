@@ -59,6 +59,7 @@ This is how a mesh VPN client with its own ICE/relay bind and TUN wrapper embeds
   - Because the bind creates the sockets, it is also where Android's `VpnService.protect()` belongs: call it on each socket before its first send.
 - **Configuration:** `wg_uapi_set` / `wg_uapi_get` speak the same text protocol as `wg(8)`.
 - **Other calls:**
+  - `wg_device_set_mlkem768` and `wg_device_set_peer_handshake` turn on the post-quantum hybrid handshake; see [hybrid-handshake.md](hybrid-handshake.md).
   - `wg_device_disable_roaming(dev)` keeps peers' configured endpoints on networks where replies come from addresses that cannot be reached back.
   - `wg_logger_default(level)` gives a stderr logger.
 

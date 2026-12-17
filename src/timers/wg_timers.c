@@ -31,6 +31,7 @@
 #include "../peer/wg_peer.h"
 #include "../workers/wg_workers.h"
 
+#include <sodium.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -735,8 +736,13 @@ void wg_timers_any_authenticated_packet_received(struct wg_peer *peer)
 void wg_timers_handshake_initiated(struct wg_peer *peer)
 {
     if (timers_active(peer)) {
+        /* Jitter, as the WireGuard paper has it (section 6.1): two ends
+         * that start handshakes at the same moment each answer the other's
+         * and drop the answer to their own. Retrying on the same schedule,
+         * they would do so again every time. */
+        uint64_t jitter_ms = randombytes_uniform(WG_REKEY_TIMEOUT_JITTER_MAX_MS + 1);
         wg_timer_mod(peer->timers.retransmit_handshake,
-                     (uint64_t)WG_REKEY_TIMEOUT * 1000000000ULL);
+                     (uint64_t)WG_REKEY_TIMEOUT * 1000000000ULL + jitter_ms * 1000000ULL);
     }
 }
 
