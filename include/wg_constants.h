@@ -44,7 +44,7 @@
 #define WG_REJECT_AFTER_TIME        180
 #define WG_REKEY_TIMEOUT            5
 #define WG_KEEPALIVE_TIMEOUT        10
-#define WG_REKEY_TIMEOUT_JITTER_MAX 0 /* 333ms, set at runtime in jiffies */
+#define WG_REKEY_TIMEOUT_JITTER_MAX_MS 333
 
 /* --- Timer limits (nanoseconds, compile-time constants) --- */
 #define WG_REKEY_AFTER_TIME_NS  ((uint64_t)WG_REKEY_AFTER_TIME * 1000000000ULL)
