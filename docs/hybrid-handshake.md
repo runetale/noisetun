@@ -21,7 +21,18 @@ It is an extension, not part of WireGuard. Both ends must be noisetun, and the e
 
 Everything else is WireGuard's: mac1 and mac2, cookie replies, timers, rekeying every two minutes and transport messages. A new ML-KEM key pair is made for every handshake and wiped with it.
 
-With UDP and IPv6 headers the initiation is 1396 bytes. That is smaller than a full data packet at the default MTU of 1420, but a path that only works because the tunnel MTU was lowered may have to fragment it.
+### Packet size
+
+With UDP and IP headers the hybrid messages are larger than anything a tunnel with a low MTU sends:
+
+| | IPv4 | IPv6 |
+|---|---|---|
+| Hybrid initiation | 1376 bytes | 1396 bytes |
+| Hybrid response | 1224 bytes | 1244 bytes |
+| Full data packet, tunnel MTU 1420 | 1480 bytes | 1500 bytes |
+| Full data packet, tunnel MTU 1280 | 1340 bytes | 1360 bytes |
+
+So a path that carries full data packets at a tunnel MTU of 1280 may still be too narrow for the initiation. If it fragments the packet, the handshake works. If it drops the packet, every hybrid handshake fails, at first or at a rekey, while classical ones would work. noisetun does not detect this and never falls back to a classical handshake, not even in `HYBRID` mode, because then anyone who can drop packets could force a classical session. An embedder that lowers the MTU for such paths has to handle it, for example by sending handshakes over another path.
 
 ## What it does not do
 
@@ -41,7 +52,9 @@ With UDP and IPv6 headers the initiation is 1396 bytes. That is smaller than a f
    | `HYBRID` | hybrid | both |
    | `HYBRID_REQUIRED` | hybrid | hybrid only |
 
-   If a classical session is running, `HYBRID` replaces it without interrupting traffic. `HYBRID_REQUIRED` drops it at once.
+   If a classical session is running, `HYBRID` replaces it without interrupting traffic. `HYBRID_REQUIRED` drops it at once, so traffic waits for the new handshake. The side that started the session starts that handshake right away; the other side waits half a second for it and then starts its own. A session that is already hybrid is kept, so setting `HYBRID` on both ends first and `HYBRID_REQUIRED` once `wg_device_get_peer_session` reports a hybrid session interrupts nothing.
+
+   An ML-KEM failure is logged, and the handshake is tried again like one that got no answer.
 4. `wg_device_get_peer_session` reports whether the session in use is hybrid.
 
 Neither setter may be called from a TUN, bind or logger callback: both take the lock that `wg_device_down` holds while it joins the device's threads.
