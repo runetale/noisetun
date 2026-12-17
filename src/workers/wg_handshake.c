@@ -419,6 +419,21 @@ static wg_error_t handshake_new_index(wg_device_t *dev, struct wg_peer *peer)
     return err;
 }
 
+/*
+ * A classical initiation was refused, or is about to be sent: is it still
+ * the one to send? If not, returns whether the caller is to make a hybrid
+ * one instead. It is not if the mode setter has allowed another handshake
+ * since: claimed_ns is what the caller put in last_sent_handshake_ns.
+ */
+static bool classical_is_outdated(struct wg_peer *peer, uint64_t claimed_ns, bool *again)
+{
+    pthread_rwlock_rdlock(&peer->handshake.lock);
+    bool outdated = peer->handshake.mode != WG_HANDSHAKE_MODE_CLASSICAL;
+    *again = peer->handshake.last_sent_handshake_ns == claimed_ns;
+    pthread_rwlock_unlock(&peer->handshake.lock);
+    return outdated;
+}
+
 wg_error_t wg_send_handshake_initiation(struct wg_peer *peer, bool is_retry)
 {
     wg_device_t *dev = peer->device;
@@ -438,22 +453,43 @@ wg_error_t wg_send_handshake_initiation(struct wg_peer *peer, bool is_retry)
         return WG_OK;
     }
     peer->handshake.last_sent_handshake_ns = now;
-    const bool hybrid = peer->handshake.mode != WG_HANDSHAKE_MODE_CLASSICAL;
+    bool hybrid = peer->handshake.mode != WG_HANDSHAKE_MODE_CLASSICAL;
     pthread_rwlock_unlock(&peer->handshake.lock);
 
-    wg_error_t err = handshake_new_index(dev, peer);
-    if (err != WG_OK)
-        return err;
-
-    /* Create initiation message */
+    wg_error_t err;
     union {
         wg_message_initiation_t classical;
         wg_message_hybrid_initiation_t hybrid;
     } msg;
-    size_t msg_len = hybrid ? sizeof(msg.hybrid) : sizeof(msg.classical);
+    size_t msg_len;
+
+create:
+    err = handshake_new_index(dev, peer);
+    if (err != WG_OK)
+        return err;
+
+    /* Create initiation message */
+    msg_len = hybrid ? sizeof(msg.hybrid) : sizeof(msg.classical);
     err = hybrid
               ? wg_noise_handshake_create_hybrid_initiation(&msg.hybrid, &peer->handshake)
               : wg_noise_handshake_create_initiation(&msg.classical, &peer->handshake);
+    if (err == WG_ERR_KEM) {
+        /* The embedder's ML-KEM failed, perhaps only this once. */
+        wg_log_error(dev, "handshake: no hybrid initiation: %s", wg_error_str(err));
+        wg_timers_handshake_initiated(peer);
+        return err;
+    }
+    if (err != WG_OK && err != WG_ERR_HYBRID_REQUIRED)
+        return err;
+
+    /* The mode may have changed since it was read above. */
+    bool again;
+    if (!hybrid && classical_is_outdated(peer, now, &again)) {
+        if (!again)
+            return WG_OK;
+        hybrid = true;
+        goto create;
+    }
     if (err != WG_OK)
         return err;
 

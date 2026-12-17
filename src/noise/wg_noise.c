@@ -400,6 +400,13 @@ static wg_error_t create_initiation(const initiation_out_t *dst, uint32_t *sende
 
     pthread_rwlock_wrlock(&hs->lock);
 
+    /* The mode may have changed since the caller chose the form. Nothing is
+     * forgotten: what is pending may be the hybrid handshake. */
+    if (!hybrid && hs->mode != WG_HANDSHAKE_MODE_CLASSICAL) {
+        pthread_rwlock_unlock(&hs->lock);
+        return WG_ERR_HYBRID_REQUIRED;
+    }
+
     /* initiator.chaining_key = HASH(CONSTRUCTION)
      * initiator.hash = HASH(HASH(initiator.chaining_key || IDENTIFIER) ||
      *                       responder.static_public) */
@@ -943,6 +950,11 @@ static wg_error_t consume_response(wg_noise_handshake_t *hs, const response_in_t
     pthread_rwlock_wrlock(&hs->lock);
     if (hs->pending.state == WG_HANDSHAKE_CREATED_INITIATION &&
         sodium_memcmp(hs->pending.hash, pending_h, WG_NOISE_HASH_LEN) == 0) {
+        if (hs->mode == WG_HANDSHAKE_MODE_HYBRID_REQUIRED && !hybrid) {
+            pthread_rwlock_unlock(&hs->lock);
+            err = WG_ERR_HYBRID_REQUIRED;
+            goto out;
+        }
         save_state(hs, &ss);
         hs->pending.remote_index = src->sender_index;
         hs->pending.state = WG_HANDSHAKE_CONSUMED_RESPONSE;

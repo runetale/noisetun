@@ -150,6 +150,8 @@ static_assert(sizeof(wg_message_hybrid_initiation_t) == WG_MESSAGE_HYBRID_INITIA
               "hybrid initiation message must be 1348 bytes");
 static_assert(sizeof(wg_message_hybrid_response_t) == WG_MESSAGE_HYBRID_RESPONSE_SIZE,
               "hybrid response message must be 1196 bytes");
+static_assert(WG_MESSAGE_HYBRID_INITIATION_SIZE <= WG_MAX_SEGMENT_SIZE,
+              "a hybrid initiation must fit in WG_MAX_SEGMENT_SIZE");
 static_assert(sizeof(wg_message_cookie_reply_t) == WG_MESSAGE_COOKIE_REPLY_SIZE,
               "cookie reply message must be 64 bytes");
 static_assert(sizeof(wg_message_transport_t) == WG_MESSAGE_TRANSPORT_HEADER,

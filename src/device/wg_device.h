@@ -32,8 +32,9 @@
  *
  * Rules:
  *   - Never acquire a lock at level N while holding a lock at level > N.
- *   - Same-level locks must not be held simultaneously
- *     (exception: iterating all peers under peers.lock may take per-peer locks).
+ *   - Same-level locks must not be held simultaneously (exceptions: iterating
+ *     all peers under peers.lock may take per-peer locks, and a peer's
+ *     keypairs.lock may be taken under its handshake.lock, never the reverse).
  *   - Prefer copy-and-release: read under lock, release, then do work.
  *
  * Critical nested-lock paths:
@@ -43,6 +44,8 @@
  *   expire_keypairs:  handshake(W) → index_table(W), then keypairs(M)
  *   create_initiation: static_identity(R) release, then handshake(W)
  *   consume_response:  index_table(R), then handshake(W)
+ *   begin_session, set_handshake_mode:
+ *                      handshake(W) → index_table(W) or keypairs(M)
  *
  * Reference: wireguard-go/device/device.go
  */

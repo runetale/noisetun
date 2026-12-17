@@ -132,6 +132,7 @@ void wg_noise_precompute_static_static(wg_noise_handshake_t *hs);
  *
  * hs->local_index must be set first (from the index table).
  * On success the handshake state advances to CREATED_INITIATION.
+ * WG_ERR_HYBRID_REQUIRED, changing nothing, unless hs->mode is CLASSICAL.
  */
 wg_error_t wg_noise_handshake_create_initiation(wg_message_initiation_t *dst,
                                                 wg_noise_handshake_t *hs);

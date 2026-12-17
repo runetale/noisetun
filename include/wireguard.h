@@ -158,9 +158,11 @@ wg_error_t wg_device_set_mlkem768(wg_device_t *dev, const wg_mlkem768_ops_t *ops
  * Set the handshake to use with a peer. WG_ERR_KEM if the mode needs
  * ML-KEM and the device has none.
  *
- * A classical session is replaced: HYBRID keeps it running until a hybrid
- * handshake, started here by the side that started the session, completes;
- * HYBRID_REQUIRED drops it at once.
+ * A classical session is replaced, by a hybrid handshake started here by the
+ * side that started the session. HYBRID keeps it running until then.
+ * HYBRID_REQUIRED drops it at once, and no classical session is used after
+ * this returns; the other side starts the handshake if none has come within
+ * half a second. A session that is already hybrid is kept.
  */
 wg_error_t wg_device_set_peer_handshake(wg_device_t *dev, const wg_key_t *public_key,
                                         wg_handshake_mode_t mode);

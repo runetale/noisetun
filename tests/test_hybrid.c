@@ -10,7 +10,9 @@
 #include "test_mlkem768.h"
 
 #include <assert.h>
+#include <pthread.h>
 #include <sodium.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -263,6 +265,100 @@ static void test_required_refuses_classical_keys(void)
     PASS("HYBRID_REQUIRED keeps no classical keys");
 }
 
+/* Nor does a response count that comes after the mode changed. */
+static void test_required_refuses_classical_response(void)
+{
+    pair_t p;
+    wg_message_initiation_t init;
+    wg_message_response_t resp;
+    uint8_t who[WG_KEY_LEN];
+    setup(&p);
+    assert(wg_noise_handshake_create_initiation(&init, &p.hs_i) == WG_OK);
+    assert(wg_noise_handshake_consume_initiation(&p.hs_r, &init, who) == WG_OK);
+    assert(wg_noise_handshake_create_response(&resp, &p.hs_r) == WG_OK);
+    p.hs_i.mode = WG_HANDSHAKE_MODE_HYBRID_REQUIRED;
+    assert(wg_noise_handshake_consume_response(&p.hs_i, &resp) == WG_ERR_HYBRID_REQUIRED);
+    assert(p.hs_i.pending.state == WG_HANDSHAKE_CREATED_INITIATION);
+    teardown(&p);
+    PASS("HYBRID_REQUIRED refuses a classical response");
+}
+
+/* Nor is it there for a moment: another thread could send under it. */
+typedef struct {
+    wg_noise_keypairs_t *kps;
+    atomic_bool stop;
+    int seen;
+} watch_t;
+
+static void *watch_current(void *arg)
+{
+    watch_t *w = arg;
+    while (!atomic_load(&w->stop)) {
+        wg_noise_keypair_t *kp = wg_noise_keypairs_get_current(w->kps);
+        w->seen += kp != NULL;
+        wg_noise_keypair_put(kp);
+    }
+    return NULL;
+}
+
+static void test_refused_keys_are_never_current(void)
+{
+    pair_t p;
+    wg_index_table_t table;
+    wg_noise_keypairs_t kps;
+    watch_t w = {.kps = &kps};
+    pthread_t thread;
+    setup(&p);
+    assert(wg_index_table_init(&table) == WG_OK);
+    wg_noise_keypairs_init(&kps);
+    assert(pthread_create(&thread, NULL, watch_current, &w) == 0);
+    for (int i = 0; i < 2000; i++) {
+        wg_message_initiation_t init;
+        wg_message_response_t resp;
+        uint8_t who[WG_KEY_LEN];
+        p.hs_i.mode = WG_HANDSHAKE_MODE_CLASSICAL;
+        assert(wg_index_table_new_index(&table, &p, &p.hs_i, &p.hs_i.local_index) ==
+               WG_OK);
+        assert(wg_noise_handshake_create_initiation(&init, &p.hs_i) == WG_OK);
+        assert(wg_noise_handshake_consume_initiation(&p.hs_r, &init, who) == WG_OK);
+        assert(wg_noise_handshake_create_response(&resp, &p.hs_r) == WG_OK);
+        assert(wg_noise_handshake_consume_response(&p.hs_i, &resp) == WG_OK);
+        p.hs_i.mode = WG_HANDSHAKE_MODE_HYBRID_REQUIRED;
+        assert(wg_begin_symmetric_session(&p.hs_i, &kps, &table) ==
+               WG_ERR_HYBRID_REQUIRED);
+        assert(p.hs_i.pending.state == WG_HANDSHAKE_ZEROED);
+    }
+    atomic_store(&w.stop, true);
+    pthread_join(thread, NULL);
+    assert(w.seen == 0);
+    wg_noise_keypairs_clear(&kps);
+    wg_index_table_destroy(&table);
+    teardown(&p);
+    PASS("refused keys are never current");
+}
+
+/* The caller chose the form before the mode changed. */
+static void test_mode_refuses_classical_initiation(void)
+{
+    for (int mode = WG_HANDSHAKE_MODE_HYBRID; mode <= WG_HANDSHAKE_MODE_HYBRID_REQUIRED;
+         mode++) {
+        pair_t p;
+        wg_message_initiation_t init;
+        wg_message_hybrid_initiation_t hybrid_init;
+        wg_noise_pending_t before;
+        setup(&p);
+        p.hs_i.mode = (wg_handshake_mode_t)mode;
+        assert(wg_noise_handshake_create_hybrid_initiation(&hybrid_init, &p.hs_i) ==
+               WG_OK);
+        before = p.hs_i.pending;
+        assert(wg_noise_handshake_create_initiation(&init, &p.hs_i) ==
+               WG_ERR_HYBRID_REQUIRED);
+        assert(memcmp(&before, &p.hs_i.pending, sizeof(before)) == 0);
+        teardown(&p);
+    }
+    PASS("no classical initiation once the mode is hybrid");
+}
+
 /* Initiations made back to back, well within the clock's resolution. */
 static void test_timestamps_increase(void)
 {
@@ -324,6 +420,9 @@ int main(void)
     test_forms_do_not_mix();
     test_required_refuses_classical();
     test_required_refuses_classical_keys();
+    test_required_refuses_classical_response();
+    test_refused_keys_are_never_current();
+    test_mode_refuses_classical_initiation();
     test_timestamps_increase();
     test_seed_is_wiped();
     return 0;

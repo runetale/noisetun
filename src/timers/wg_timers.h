@@ -160,6 +160,9 @@ void wg_timers_any_authenticated_packet_received(struct wg_peer *peer);
 /* After a handshake initiation is sent. */
 void wg_timers_handshake_initiated(struct wg_peer *peer);
 
+/* Start a handshake after WG_REPLACE_GRACE_MS, unless one completes before. */
+void wg_timers_handshake_deferred(struct wg_peer *peer);
+
 /* After a handshake response is received and processed. */
 void wg_timers_handshake_complete(struct wg_peer *peer);
 
