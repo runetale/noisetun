@@ -9,8 +9,8 @@
 #include "../src/session/wg_session.h"
 #include "test_mlkem768.h"
 
+#include "platform/wg_platform.h"
 #include <assert.h>
-#include <pthread.h>
 #include <sodium.h>
 #include <stdatomic.h>
 #include <stdio.h>
