@@ -39,6 +39,27 @@ static void keypair_delete(wg_index_table_t *table, wg_noise_keypair_t *kp)
     wg_noise_keypair_put(kp);
 }
 
+/*
+ * Take the keypair with this internal_id out of whichever slot holds it.
+ * It may have been replaced, and freed, already, so it is named by id.
+ */
+static void drop_keypair(wg_noise_keypairs_t *kps, wg_index_table_t *table, uint64_t id)
+{
+    _Atomic(wg_noise_keypair_t *) *slots[] = {&kps->current, &kps->previous, &kps->next};
+    wg_noise_keypair_t *dropped = NULL;
+
+    pthread_mutex_lock(&kps->lock);
+    for (size_t i = 0; i < sizeof(slots) / sizeof(slots[0]); i++) {
+        wg_noise_keypair_t *kp = atomic_load_explicit(slots[i], memory_order_relaxed);
+        if (kp && kp->internal_id == id) {
+            atomic_store_explicit(slots[i], NULL, memory_order_relaxed);
+            dropped = kp;
+        }
+    }
+    pthread_mutex_unlock(&kps->lock);
+    keypair_delete(table, dropped);
+}
+
 /* ────────────────────────────────────────
  * wg_begin_symmetric_session
  * ──────────────────────────────────────── */
@@ -72,6 +93,9 @@ wg_error_t wg_begin_symmetric_session(wg_noise_handshake_t *hs, wg_noise_keypair
     wg_replay_counter_init(&kp->receiving_counter);
     kp->local_index = hs->local_index;
     kp->remote_index = hs->pending.remote_index;
+    kp->hybrid = hs->pending.hybrid;
+    const bool hybrid = kp->hybrid;
+    const uint64_t id = kp->internal_id;
 
     /* ── 3. Wipe the finished handshake (state becomes ZEROED) ── */
     wg_secure_zero(&hs->pending, sizeof(hs->pending));
@@ -128,6 +152,21 @@ wg_error_t wg_begin_symmetric_session(wg_noise_handshake_t *hs, wg_noise_keypair
     } else {
         keypair_delete(table, old_next);
         keypair_delete(table, old_previous);
+    }
+
+    /* ── 6. Classical keys, and the mode became HYBRID_REQUIRED? ──
+     *
+     * wg_peer_set_handshake_mode() sets the mode and then empties the
+     * slots. If that happened after step 3, these keys may have gone in
+     * after the slots were emptied; but then the new mode shows here. */
+    if (!hybrid) {
+        pthread_rwlock_rdlock(&hs->lock);
+        bool refused = hs->mode == WG_HANDSHAKE_MODE_HYBRID_REQUIRED;
+        pthread_rwlock_unlock(&hs->lock);
+        if (refused) {
+            drop_keypair(kps, table, id);
+            return WG_ERR_HYBRID_REQUIRED;
+        }
     }
 
     return WG_OK;

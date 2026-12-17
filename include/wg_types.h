@@ -20,6 +20,8 @@
 #include <sys/socket.h>
 #endif
 
+#include "wg_constants.h"
+
 /*
  * Cryptographic key types.
  * All keys are 32 bytes (Curve25519 / ChaCha20-Poly1305 / BLAKE2s).
@@ -34,6 +36,45 @@ typedef struct {
     wg_key_t private_key;
     wg_key_t public_key;
 } wg_keypair_t;
+
+/*
+ * ML-KEM-768 (FIPS 203), supplied by the embedder: not every libsodium has
+ * it. Every function returns 0 on success, and may be called from several
+ * threads at once. Randomness comes in as a seed, so none of them draws any.
+ */
+typedef struct {
+    /* ML-KEM.KeyGen_internal(d, z), keeping only the encapsulation key. */
+    int (*public_key)(void *ctx, uint8_t public_key[WG_MLKEM768_PUBLIC_KEY_LEN],
+                      const uint8_t key_seed[WG_MLKEM768_KEY_SEED_LEN]);
+    /* ML-KEM.Encaps_internal(ek, m). Must fail if public_key does not pass
+     * the modulus check of FIPS 203 section 7.2. */
+    int (*encapsulate)(void *ctx, uint8_t ciphertext[WG_MLKEM768_CIPHERTEXT_LEN],
+                       uint8_t shared[WG_MLKEM768_SHARED_LEN],
+                       const uint8_t public_key[WG_MLKEM768_PUBLIC_KEY_LEN],
+                       const uint8_t seed[WG_MLKEM768_ENCAPS_SEED_LEN]);
+    /* ML-KEM.Decaps with the key pair that key_seed expands to. */
+    int (*decapsulate)(void *ctx, uint8_t shared[WG_MLKEM768_SHARED_LEN],
+                       const uint8_t ciphertext[WG_MLKEM768_CIPHERTEXT_LEN],
+                       const uint8_t key_seed[WG_MLKEM768_KEY_SEED_LEN]);
+    void *ctx;
+} wg_mlkem768_ops_t;
+
+/*
+ * Which handshake to use with a peer. A handshake the peer starts is
+ * answered in the form it came in, unless the mode is HYBRID_REQUIRED.
+ */
+typedef enum {
+    WG_HANDSHAKE_MODE_CLASSICAL = 0, /* start WireGuard's own handshake */
+    WG_HANDSHAKE_MODE_HYBRID,        /* start hybrid ones; a classical one is answered */
+    WG_HANDSHAKE_MODE_HYBRID_REQUIRED, /* hybrid only: no classical session at all */
+} wg_handshake_mode_t;
+
+/* What protects the session in use with a peer. */
+typedef enum {
+    WG_SESSION_NONE = 0,
+    WG_SESSION_CLASSICAL,
+    WG_SESSION_HYBRID,
+} wg_session_kind_t;
 
 /*
  * Sender index: random uint32 identifying a session. The index table

@@ -64,6 +64,10 @@ typedef enum {
     /* Timeout */
     WG_ERR_TIMEOUT,
 
+    /* Hybrid handshake */
+    WG_ERR_KEM,             /* no ML-KEM implementation, or it failed */
+    WG_ERR_HYBRID_REQUIRED, /* classical handshake with a peer that must use hybrid */
+
     WG_ERR__COUNT
 } wg_error_t;
 
@@ -102,6 +106,8 @@ static inline const char *wg_error_str(wg_error_t err)
         [WG_ERR_DEVICE_CLOSED] = "device closed",
         [WG_ERR_BUFFER_TOO_SMALL] = "buffer too small",
         [WG_ERR_TIMEOUT] = "operation timed out",
+        [WG_ERR_KEM] = "ML-KEM unavailable or failed",
+        [WG_ERR_HYBRID_REQUIRED] = "peer must use the hybrid handshake",
     };
     if (err >= WG_ERR__COUNT)
         return "unknown error";

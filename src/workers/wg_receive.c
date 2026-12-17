@@ -743,18 +743,11 @@ static void process_incoming_packet(wg_device_t *dev, uint8_t *buf, size_t pkt_l
 
     uint32_t msg_type = wg_message_type(buf, pkt_len);
 
-    /* ── Handshake messages (type 1/2/3) ── */
+    /* ── Handshake messages ── */
 
-    if (msg_type == WG_MESSAGE_INITIATION || msg_type == WG_MESSAGE_RESPONSE ||
-        msg_type == WG_MESSAGE_COOKIE_REPLY) {
-
-        /* Validate exact message size. */
-        if (msg_type == WG_MESSAGE_INITIATION && pkt_len != WG_MESSAGE_INITIATION_SIZE)
-            return;
-        if (msg_type == WG_MESSAGE_RESPONSE && pkt_len != WG_MESSAGE_RESPONSE_SIZE)
-            return;
-        if (msg_type == WG_MESSAGE_COOKIE_REPLY &&
-            pkt_len != WG_MESSAGE_COOKIE_REPLY_SIZE)
+    size_t handshake_size = wg_handshake_message_size(msg_type);
+    if (handshake_size != 0) {
+        if (pkt_len != handshake_size)
             return;
 
         wg_handshake_elem_t *elem = wg_handshake_elem_new();
@@ -1028,9 +1021,7 @@ void *wg_worker_udp_recv(void *arg)
                         batch_worker(&dev->rtc.recv_rr, dev->rtc.num_recv, &batch_w));
                 }
                 elems[i] = NULL;
-            } else if (msg_type == WG_MESSAGE_INITIATION ||
-                       msg_type == WG_MESSAGE_RESPONSE ||
-                       msg_type == WG_MESSAGE_COOKIE_REPLY) {
+            } else if (wg_handshake_message_size(msg_type) != 0) {
                 process_incoming_packet(dev, batch_bufs[i], pkt_len, &batch_eps[i]);
             }
         }

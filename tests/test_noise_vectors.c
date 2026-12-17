@@ -35,6 +35,7 @@ static const uint8_t *fixed_time;
 
 wg_error_t wg_noise_fixed_ephemeral(uint8_t private_key[WG_KEY_LEN]);
 void wg_noise_fixed_timestamp(uint8_t out[WG_TIMESTAMP_LEN]);
+void wg_noise_fixed_random(void *out, size_t len);
 
 wg_error_t wg_noise_fixed_ephemeral(uint8_t private_key[WG_KEY_LEN])
 {
@@ -46,6 +47,13 @@ wg_error_t wg_noise_fixed_ephemeral(uint8_t private_key[WG_KEY_LEN])
 void wg_noise_fixed_timestamp(uint8_t out[WG_TIMESTAMP_LEN])
 {
     memcpy(out, fixed_time, WG_TIMESTAMP_LEN);
+}
+
+/* Only the hybrid handshake draws random bytes. */
+void wg_noise_fixed_random(void *out, size_t len)
+{
+    (void)out, (void)len;
+    assert(0);
 }
 
 /* ──────────────────────────────────────── */

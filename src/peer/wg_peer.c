@@ -231,6 +231,7 @@ wg_error_t wg_peer_new(struct wg_device *device, const uint8_t public_key[WG_KEY
     wg_noise_handshake_init(&peer->handshake, &device->static_identity, public_key,
                             preshared_key);
     wg_noise_precompute_static_static(&peer->handshake);
+    peer->handshake.mode = device->default_handshake_mode;
 
     /* Initialise cookie generator */
     wg_cookie_generator_init(&peer->cookie_generator, public_key);
@@ -447,6 +448,49 @@ void wg_peer_expire_current_keypairs(wg_peer_t *peer)
         atomic_store(&next->sending_counter, WG_REJECT_AFTER_MESSAGES);
 
     pthread_mutex_unlock(&peer->keypairs.lock);
+}
+
+void wg_peer_set_handshake_mode(wg_peer_t *peer, wg_handshake_mode_t mode)
+{
+    pthread_rwlock_wrlock(&peer->handshake.lock);
+    bool changed = peer->handshake.mode != mode;
+    peer->handshake.mode = mode;
+    /* Started here, and no session yet. */
+    bool waiting = peer->handshake.pending.state == WG_HANDSHAKE_CREATED_INITIATION ||
+                   peer->handshake.pending.state == WG_HANDSHAKE_CONSUMED_RESPONSE;
+    bool waiting_classical = waiting && !peer->handshake.pending.hybrid;
+    pthread_rwlock_unlock(&peer->handshake.lock);
+    if (!changed || mode == WG_HANDSHAKE_MODE_CLASSICAL)
+        return;
+
+    wg_noise_keypair_t *current = wg_noise_keypairs_get_current(&peer->keypairs);
+    bool had_session = current != NULL;
+    bool started_classical = current && !current->hybrid && current->i_am_initiator;
+    wg_noise_keypair_put(current);
+
+    bool start;
+    if (mode == WG_HANDSHAKE_MODE_HYBRID_REQUIRED) {
+        /* Everything classical goes, and that may be in next, previous or
+         * a handshake in progress even if current is hybrid. Start over
+         * rather than pick them out: the mode changes rarely. */
+        wg_peer_zero_and_flush(peer);
+        start = had_session || waiting;
+    } else {
+        /* As with rekeying, only the side that started the session replaces
+         * it, so that the two ends do not start handshakes at once. A
+         * classical initiation still waiting for its answer is replaced
+         * too, or its session would last until the next rekey. */
+        start = started_classical || waiting_classical;
+    }
+    if (!start || !atomic_load(&peer->is_running))
+        return;
+
+    /* The mode changes rarely, often just after the session it replaces
+     * was made: do not let the rate limit hold this handshake back. */
+    pthread_rwlock_wrlock(&peer->handshake.lock);
+    peer->handshake.last_sent_handshake_ns = 0;
+    pthread_rwlock_unlock(&peer->handshake.lock);
+    wg_send_handshake_initiation(peer, false);
 }
 
 void wg_peer_destroy(wg_peer_t *peer)

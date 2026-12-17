@@ -94,6 +94,10 @@ static const char *message_name(uint8_t msg_type)
         return "response";
     case WG_MESSAGE_COOKIE_REPLY:
         return "cookie reply";
+    case WG_MESSAGE_HYBRID_INITIATION:
+        return "hybrid initiation";
+    case WG_MESSAGE_HYBRID_RESPONSE:
+        return "hybrid response";
     default:
         return "message";
     }
@@ -130,14 +134,21 @@ static void log_handshake(wg_device_t *dev, const wg_handshake_elem_t *elem,
  * ConsumeMessageInitiation() which uses precomputedStaticStatic.
  * ──────────────────────────────────────── */
 
-static struct wg_peer *device_consume_initiation(wg_device_t *dev,
-                                                 const wg_handshake_elem_t *elem,
-                                                 const wg_message_initiation_t *msg)
+/* On success, remote_kem_public is the initiator's ML-KEM key if the message
+ * is a hybrid initiation. */
+static struct wg_peer *
+device_consume_initiation(wg_device_t *dev, const wg_handshake_elem_t *elem,
+                          uint8_t remote_kem_public[WG_MLKEM768_PUBLIC_KEY_LEN])
 {
+    const bool hybrid = elem->msg_type == WG_MESSAGE_HYBRID_INITIATION;
+    const void *msg = elem->buffer;
+
     /* Phase 1: decrypt static key (device-level, es DH only) */
     wg_initiation_half_t half;
-    wg_error_t err =
-        wg_noise_consume_initiation_decrypt_static(&dev->static_identity, msg, &half);
+    wg_error_t err = hybrid ? wg_noise_consume_hybrid_initiation_decrypt_static(
+                                  &dev->static_identity, msg, &half)
+                            : wg_noise_consume_initiation_decrypt_static(
+                                  &dev->static_identity, msg, &half);
     if (err != WG_OK) {
         log_handshake(dev, elem, "dropped", NULL, wg_error_str(err));
         return NULL;
@@ -153,7 +164,10 @@ static struct wg_peer *device_consume_initiation(wg_device_t *dev,
     }
 
     /* Phase 2: commit to peer's handshake (ss DH + timestamp) */
-    err = wg_noise_consume_initiation_commit(&peer->handshake, msg, &half);
+    err = hybrid ? wg_noise_consume_hybrid_initiation_commit(&peer->handshake, msg, &half)
+                 : wg_noise_consume_initiation_commit(&peer->handshake, msg, &half);
+    if (err == WG_OK && hybrid)
+        memcpy(remote_kem_public, half.remote_kem_public, WG_MLKEM768_PUBLIC_KEY_LEN);
     if (err != WG_OK)
         log_handshake(dev, elem, "dropped", half.decrypted_static, wg_error_str(err));
     wg_secure_zero(&half, sizeof(half));
@@ -169,10 +183,11 @@ static struct wg_peer *device_consume_initiation(wg_device_t *dev,
  * ──────────────────────────────────────── */
 
 static struct wg_peer *device_consume_response(wg_device_t *dev,
-                                               const wg_handshake_elem_t *elem,
-                                               const wg_message_response_t *msg)
+                                               const wg_handshake_elem_t *elem)
 {
-    uint32_t receiver = wg_le32toh(msg->receiver_index);
+    /* The header and indices are the same in both forms. */
+    const void *msg = elem->buffer;
+    uint32_t receiver = wg_le32toh(((const wg_message_response_t *)msg)->receiver_index);
 
     wg_index_entry_t entry;
     if (!wg_index_table_lookup_copy(&dev->index_table, receiver, &entry)) {
@@ -188,7 +203,10 @@ static struct wg_peer *device_consume_response(wg_device_t *dev,
 
     struct wg_peer *peer = entry.peer;
 
-    wg_error_t err = wg_noise_handshake_consume_response(&peer->handshake, msg);
+    wg_error_t err =
+        elem->msg_type == WG_MESSAGE_HYBRID_RESPONSE
+            ? wg_noise_handshake_consume_hybrid_response(&peer->handshake, msg)
+            : wg_noise_handshake_consume_response(&peer->handshake, msg);
     if (err != WG_OK) {
         log_handshake(dev, elem, "dropped", NULL, wg_error_str(err));
         return NULL;
@@ -245,9 +263,17 @@ void *wg_worker_handshake(void *arg)
 
         /* ── Initiation or Response: validate MACs ── */
 
-        if (elem->msg_type != WG_MESSAGE_INITIATION &&
-            elem->msg_type != WG_MESSAGE_RESPONSE)
+        const bool is_initiation = elem->msg_type == WG_MESSAGE_INITIATION ||
+                                   elem->msg_type == WG_MESSAGE_HYBRID_INITIATION;
+        const bool is_response = elem->msg_type == WG_MESSAGE_RESPONSE ||
+                                 elem->msg_type == WG_MESSAGE_HYBRID_RESPONSE;
+        if (!is_initiation && !is_response)
             goto skip;
+
+        if (elem->packet_len != wg_handshake_message_size(elem->msg_type)) {
+            log_handshake(dev, elem, "dropped", NULL, "bad size");
+            goto skip;
+        }
 
         /* Check MAC1 */
         if (!wg_cookie_checker_check_mac1(&dev->cookie_checker, elem->buffer,
@@ -293,16 +319,10 @@ void *wg_worker_handshake(void *arg)
 
         /* ── Process initiation ── */
 
-        if (elem->msg_type == WG_MESSAGE_INITIATION) {
-            if (elem->packet_len != WG_MESSAGE_INITIATION_SIZE) {
-                log_handshake(dev, elem, "dropped", NULL, "bad size");
-                goto skip;
-            }
-
-            const wg_message_initiation_t *msg =
-                (const wg_message_initiation_t *)elem->buffer;
-
-            struct wg_peer *peer = device_consume_initiation(dev, elem, msg);
+        if (is_initiation) {
+            uint8_t remote_kem_public[WG_MLKEM768_PUBLIC_KEY_LEN];
+            struct wg_peer *peer =
+                device_consume_initiation(dev, elem, remote_kem_public);
             if (!peer)
                 goto skip;
 
@@ -320,21 +340,18 @@ void *wg_worker_handshake(void *arg)
             atomic_fetch_add(&peer->rx_bytes, (uint64_t)elem->packet_len);
 
             /* Send response */
-            wg_send_handshake_response(peer);
+            err = wg_send_handshake_response(
+                peer, elem->msg_type == WG_MESSAGE_HYBRID_INITIATION ? remote_kem_public
+                                                                     : NULL);
+            if (err == WG_ERR_KEM || err == WG_ERR_HYBRID_REQUIRED)
+                log_handshake(dev, elem, "did not answer", peer->handshake.remote_static,
+                              wg_error_str(err));
         }
 
         /* ── Process response ── */
 
-        else if (elem->msg_type == WG_MESSAGE_RESPONSE) {
-            if (elem->packet_len != WG_MESSAGE_RESPONSE_SIZE) {
-                log_handshake(dev, elem, "dropped", NULL, "bad size");
-                goto skip;
-            }
-
-            const wg_message_response_t *msg =
-                (const wg_message_response_t *)elem->buffer;
-
-            struct wg_peer *peer = device_consume_response(dev, elem, msg);
+        else {
+            struct wg_peer *peer = device_consume_response(dev, elem);
             if (!peer)
                 goto skip;
 
@@ -421,6 +438,7 @@ wg_error_t wg_send_handshake_initiation(struct wg_peer *peer, bool is_retry)
         return WG_OK;
     }
     peer->handshake.last_sent_handshake_ns = now;
+    const bool hybrid = peer->handshake.mode != WG_HANDSHAKE_MODE_CLASSICAL;
     pthread_rwlock_unlock(&peer->handshake.lock);
 
     wg_error_t err = handshake_new_index(dev, peer);
@@ -428,20 +446,26 @@ wg_error_t wg_send_handshake_initiation(struct wg_peer *peer, bool is_retry)
         return err;
 
     /* Create initiation message */
-    wg_message_initiation_t msg;
-    err = wg_noise_handshake_create_initiation(&msg, &peer->handshake);
+    union {
+        wg_message_initiation_t classical;
+        wg_message_hybrid_initiation_t hybrid;
+    } msg;
+    size_t msg_len = hybrid ? sizeof(msg.hybrid) : sizeof(msg.classical);
+    err = hybrid
+              ? wg_noise_handshake_create_hybrid_initiation(&msg.hybrid, &peer->handshake)
+              : wg_noise_handshake_create_initiation(&msg.classical, &peer->handshake);
     if (err != WG_OK)
         return err;
 
     /* Add MACs (mac1 always, mac2 if we have a valid cookie) */
-    wg_cookie_generator_add_macs(&peer->cookie_generator, (uint8_t *)&msg, sizeof(msg));
+    wg_cookie_generator_add_macs(&peer->cookie_generator, (uint8_t *)&msg, msg_len);
 
     /* Timer events */
     wg_timers_any_authenticated_packet_traversal(peer);
     wg_timers_any_authenticated_packet_sent(peer);
 
     /* Send via bind */
-    wg_peer_send_buffer(peer, (uint8_t *)&msg, sizeof(msg));
+    wg_peer_send_buffer(peer, (uint8_t *)&msg, msg_len);
 
     wg_timers_handshake_initiated(peer);
 
@@ -456,7 +480,8 @@ wg_error_t wg_send_handshake_initiation(struct wg_peer *peer, bool is_retry)
  * Reference: wireguard-go/device/send.go SendHandshakeResponse
  * ──────────────────────────────────────── */
 
-wg_error_t wg_send_handshake_response(struct wg_peer *peer)
+wg_error_t wg_send_handshake_response(struct wg_peer *peer,
+                                      const uint8_t *remote_kem_public)
 {
     wg_device_t *dev = peer->device;
     if (!dev || wg_device_is_closed(dev))
@@ -472,13 +497,20 @@ wg_error_t wg_send_handshake_response(struct wg_peer *peer)
         return err;
 
     /* Create response message */
-    wg_message_response_t msg;
-    err = wg_noise_handshake_create_response(&msg, &peer->handshake);
+    union {
+        wg_message_response_t classical;
+        wg_message_hybrid_response_t hybrid;
+    } msg;
+    size_t msg_len = remote_kem_public ? sizeof(msg.hybrid) : sizeof(msg.classical);
+    err = remote_kem_public
+              ? wg_noise_handshake_create_hybrid_response(&msg.hybrid, &peer->handshake,
+                                                          remote_kem_public)
+              : wg_noise_handshake_create_response(&msg.classical, &peer->handshake);
     if (err != WG_OK)
         return err;
 
     /* Add MACs */
-    wg_cookie_generator_add_macs(&peer->cookie_generator, (uint8_t *)&msg, sizeof(msg));
+    wg_cookie_generator_add_macs(&peer->cookie_generator, (uint8_t *)&msg, msg_len);
 
     /* Derive session keys */
     err =
@@ -491,7 +523,7 @@ wg_error_t wg_send_handshake_response(struct wg_peer *peer)
     wg_timers_any_authenticated_packet_sent(peer);
 
     /* Send via bind */
-    err = wg_peer_send_buffer(peer, (uint8_t *)&msg, sizeof(msg));
+    err = wg_peer_send_buffer(peer, (uint8_t *)&msg, msg_len);
 
     return err;
 }

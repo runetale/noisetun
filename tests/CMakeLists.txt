@@ -9,7 +9,7 @@ string(REPLACE "/DNDEBUG" "" CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWI
 # Windows: only the tests that do not need POSIX headers (pthread.h,
 # arpa/inet.h, unistd.h) build there yet.
 if(WIN32)
-    foreach(t types rfc_vectors noise handshake cookie replay transport indextable peer timers uapi_set)
+    foreach(t types rfc_vectors noise hybrid handshake cookie replay transport indextable peer timers uapi_set)
         add_executable(test_${t} test_${t}.c)
         target_include_directories(test_${t} PRIVATE ${CMAKE_SOURCE_DIR}/src)
         target_link_libraries(test_${t} PRIVATE wireguard)
@@ -25,6 +25,15 @@ if(WIN32)
                                                           ${CMAKE_SOURCE_DIR}/src/noise)
     target_link_libraries(test_noise_vectors PRIVATE wireguard)
     add_test(NAME test_noise_vectors COMMAND test_noise_vectors)
+
+    # The hybrid handshake against vectors from a separate implementation, built
+    # the same way.
+    add_executable(test_hybrid_vectors test_hybrid_vectors.c ${CMAKE_SOURCE_DIR}/src/noise/wg_noise.c)
+    target_compile_definitions(test_hybrid_vectors PRIVATE WG_NOISE_FIXED_INPUTS)
+    target_include_directories(test_hybrid_vectors PRIVATE ${CMAKE_SOURCE_DIR}/src
+                                                           ${CMAKE_SOURCE_DIR}/src/noise)
+    target_link_libraries(test_hybrid_vectors PRIVATE wireguard)
+    add_test(NAME test_hybrid_vectors COMMAND test_hybrid_vectors)
     return()
 endif()
 
@@ -75,6 +84,25 @@ target_include_directories(test_noise_vectors PRIVATE ${CMAKE_SOURCE_DIR}/src
                                                       ${CMAKE_SOURCE_DIR}/src/noise)
 target_link_libraries(test_noise_vectors PRIVATE wireguard)
 add_test(NAME test_noise_vectors COMMAND test_noise_vectors)
+
+# The hybrid handshake against vectors from a separate implementation, built
+# the same way.
+add_executable(test_hybrid_vectors test_hybrid_vectors.c ${CMAKE_SOURCE_DIR}/src/noise/wg_noise.c)
+target_compile_definitions(test_hybrid_vectors PRIVATE WG_NOISE_FIXED_INPUTS)
+target_include_directories(test_hybrid_vectors PRIVATE ${CMAKE_SOURCE_DIR}/src
+                                                       ${CMAKE_SOURCE_DIR}/src/noise)
+target_link_libraries(test_hybrid_vectors PRIVATE wireguard)
+add_test(NAME test_hybrid_vectors COMMAND test_hybrid_vectors)
+
+add_executable(test_hybrid test_hybrid.c)
+target_include_directories(test_hybrid PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_hybrid PRIVATE wireguard)
+add_test(NAME test_hybrid COMMAND test_hybrid)
+
+add_executable(test_device_hybrid test_device_hybrid.c)
+target_include_directories(test_device_hybrid PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_device_hybrid PRIVATE wireguard)
+add_test(NAME test_device_hybrid COMMAND test_device_hybrid)
 
 add_executable(test_handshake test_handshake.c)
 target_include_directories(test_handshake PRIVATE ${CMAKE_SOURCE_DIR}/src)

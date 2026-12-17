@@ -6,13 +6,15 @@
  * Exercises consume_initiation and consume_response with arbitrary bytes.
  *
  * Build: clang -g -O1 -fsanitize=fuzzer,address -o fuzz_handshake \
- *        fuzz_handshake.c -I../src -I../include -L../build/src -lwireguard -lsodium -lpthread
+ *        fuzz_handshake.c -I../src -I../include -L../build/src -lwireguard -lsodium
+ * -lpthread
  */
 
 #include "../include/wg_messages.h"
 #include "../src/cookie/wg_cookie.h"
 #include "../src/crypto/wg_crypto.h"
 #include "../src/noise/wg_noise.h"
+#include "../tests/test_mlkem768.h"
 
 #include <sodium.h>
 #include <stdint.h>
@@ -36,6 +38,8 @@ static void init_once(void)
     wg_x25519_generate_private(sk);
     wg_noise_static_identity_init(&g_identity);
     wg_noise_static_identity_set_private_key(&g_identity, sk);
+    g_identity.mlkem = test_mlkem768;
+    g_identity.has_mlkem = true;
 
     wg_cookie_checker_init(&g_checker, g_identity.static_public);
 }
@@ -47,8 +51,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     if (size < 4)
         return 0;
 
-    uint32_t msg_type = data[0] | ((uint32_t)data[1] << 8) |
-                        ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
+    uint32_t msg_type = data[0] | ((uint32_t)data[1] << 8) | ((uint32_t)data[2] << 16) |
+                        ((uint32_t)data[3] << 24);
 
     switch (msg_type) {
     case 1: /* Initiation (148 bytes) */
@@ -79,7 +83,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     case 3: /* Cookie Reply (64 bytes) */
         if (size < sizeof(wg_message_cookie_reply_t))
             return 0;
-        /* Cookie replies are consumed per-peer; just validate structure is safe to access */
+        /* Cookie replies are consumed per-peer; just validate structure is safe to access
+         */
         break;
 
     case 4: /* Transport */
@@ -91,6 +96,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             memcpy(&hdr, data, sizeof(hdr));
             (void)hdr.receiver_index;
             (void)hdr.counter;
+        }
+        break;
+
+    case 5: /* Hybrid initiation (1348 bytes) */
+        if (size < sizeof(wg_message_hybrid_initiation_t))
+            return 0;
+        {
+            wg_message_hybrid_initiation_t msg;
+            memcpy(&msg, data, sizeof(msg));
+
+            wg_initiation_half_t half;
+            wg_noise_consume_hybrid_initiation_decrypt_static(&g_identity, &msg, &half);
         }
         break;
 

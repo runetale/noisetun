@@ -146,6 +146,10 @@ struct wg_device {
     /* Static identity (device's own key pair) */
     wg_noise_static_identity_t static_identity;
 
+    /* The mode new peers start in. Set only while the device is down;
+     * read and written under peers.lock. */
+    wg_handshake_mode_t default_handshake_mode;
+
     /* Peers: key map + allowed IPs */
     wg_peer_map_t peers;
     wg_allowedips_t allowedips;

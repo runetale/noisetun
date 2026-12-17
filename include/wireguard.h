@@ -136,6 +136,40 @@ wg_error_t wg_peer_set_persistent_keepalive(wg_peer_t *peer, uint16_t interval_s
 wg_error_t wg_device_remove_peer(wg_device_t *dev, const wg_key_t *public_key);
 
 /* ────────────────────────────────────────
+ * Post-quantum hybrid handshake (docs/hybrid-handshake.md)
+ *
+ * Off until the embedder supplies ML-KEM-768. WireGuard has no way to
+ * negotiate it, so the embedder must also know that the peer has it.
+ *
+ * Both setters take the device's state lock, which wg_device_down() holds
+ * while it joins the device's threads: do not call them from a TUN, bind or
+ * logger callback.
+ * ──────────────────────────────────────── */
+
+/*
+ * Supply ML-KEM-768, and the mode that peers added from now on start in.
+ * Only while the device is down (WG_ERR_INVALID_ARGUMENT otherwise). From
+ * then on the device answers hybrid handshakes.
+ */
+wg_error_t wg_device_set_mlkem768(wg_device_t *dev, const wg_mlkem768_ops_t *ops,
+                                  wg_handshake_mode_t default_mode);
+
+/*
+ * Set the handshake to use with a peer. WG_ERR_KEM if the mode needs
+ * ML-KEM and the device has none.
+ *
+ * A classical session is replaced: HYBRID keeps it running until a hybrid
+ * handshake, started here by the side that started the session, completes;
+ * HYBRID_REQUIRED drops it at once.
+ */
+wg_error_t wg_device_set_peer_handshake(wg_device_t *dev, const wg_key_t *public_key,
+                                        wg_handshake_mode_t mode);
+
+/* The kind of session the next packet to the peer would be sent under. */
+wg_error_t wg_device_get_peer_session(wg_device_t *dev, const wg_key_t *public_key,
+                                      wg_session_kind_t *out);
+
+/* ────────────────────────────────────────
  * Peer stats (read-only snapshot)
  * ──────────────────────────────────────── */
 typedef struct {
