@@ -63,6 +63,9 @@
 #define WG_REKEY_TIMEOUT               5
 #define WG_KEEPALIVE_TIMEOUT           10
 #define WG_REKEY_TIMEOUT_JITTER_MAX_MS 333
+/* How long the side that did not start a session waits for the other to
+ * replace it, when HYBRID_REQUIRED leaves neither with a key. */
+#define WG_REPLACE_GRACE_MS 500
 
 /* --- Timer limits (nanoseconds, compile-time constants) --- */
 #define WG_REKEY_AFTER_TIME_NS  ((uint64_t)WG_REKEY_AFTER_TIME * 1000000000ULL)

@@ -9,7 +9,9 @@
 #include "../src/bind/wg_bind.h"
 #include "../src/device/wg_device.h"
 #include "../src/peer/wg_peer.h"
+#include "../src/timers/wg_timers.h"
 #include "../src/tun/wg_tun_channel.h"
+#include "../src/workers/wg_workers.h"
 #include "test_mlkem768.h"
 
 #include <arpa/inet.h>
@@ -360,6 +362,166 @@ static void test_change_during_handshake(wg_handshake_mode_t mode)
              : "HYBRID_REQUIRED replaces a handshake in progress");
 }
 
+typedef struct {
+    pair_t *p;
+    int side;
+    wg_handshake_mode_t mode;
+} setter_t;
+
+static void *run_set_mode(void *arg)
+{
+    setter_t *s = arg;
+    set_mode(s->p, s->side, s->mode);
+    return NULL;
+}
+
+/* Both ends at about the same time, as a control plane would. */
+static void set_both(pair_t *p, wg_handshake_mode_t mode)
+{
+    pthread_t threads[2];
+    setter_t args[2] = {{p, 0, mode}, {p, 1, mode}};
+    for (int i = 0; i < 2; i++)
+        assert(pthread_create(&threads[i], NULL, run_set_mode, &args[i]) == 0);
+    for (int i = 0; i < 2; i++)
+        pthread_join(threads[i], NULL);
+}
+
+static void test_require_on_both(wg_handshake_mode_t before)
+{
+    const bool hybrid = before == WG_HANDSHAKE_MODE_HYBRID;
+    for (int round = 0; round < 5; round++) {
+        pair_t p;
+        setup(&p, (int)before, (int)before);
+        expect_transit(&p, 0, 1);
+        expect_transit(&p, 1, 2);
+        set_both(&p, WG_HANDSHAKE_MODE_HYBRID_REQUIRED);
+        if (hybrid) /* what is there already will do */
+            assert(session(&p, 0) == WG_SESSION_HYBRID &&
+                   session(&p, 1) == WG_SESSION_HYBRID);
+        /* Both with something to send, so either would start a handshake.
+         * Crossing ones leave both waiting for the 5 s retry. */
+        send_packet(&p, 0, 3);
+        send_packet(&p, 1, 4);
+        assert(recv_packet(&p, 1, SOON_MS) == 3);
+        assert(recv_packet(&p, 0, SOON_MS) == 4);
+        assert(session(&p, 0) == WG_SESSION_HYBRID &&
+               session(&p, 1) == WG_SESSION_HYBRID);
+        assert(sent(&p, 0, WG_MESSAGE_HYBRID_INITIATION) == 1);
+        assert(sent(&p, 1, WG_MESSAGE_HYBRID_INITIATION) == 0);
+        teardown(&p);
+    }
+    PASS(hybrid ? "HYBRID_REQUIRED keeps a hybrid session"
+                : "HYBRID_REQUIRED on both ends at once does not stall");
+}
+
+/* The mode changes after the sender read it and before it recorded the
+ * handshake. Held at the device's key, which it copies in between. */
+static void test_change_before_initiation(wg_handshake_mode_t mode)
+{
+    pair_t p;
+    setup(&p, WG_HANDSHAKE_MODE_CLASSICAL, WG_HANDSHAKE_MODE_HYBRID);
+    wg_device_t *dev = p.side[0].dev;
+    struct wg_peer *peer = wg_device_lookup_peer(dev, p.side[1].pub.key);
+    pthread_rwlock_wrlock(&dev->static_identity.lock);
+    send_packet(&p, 0, 1);
+    uint32_t index = 0;
+    for (int ms = 0; ms < SOON_MS && !index; ms++) {
+        sleep_ms(1);
+        pthread_rwlock_rdlock(&peer->handshake.lock);
+        index = peer->handshake.local_index;
+        pthread_rwlock_unlock(&peer->handshake.lock);
+    }
+    assert(index);
+    /* Not through the device: its state lock goes before the key's. */
+    wg_peer_set_handshake_mode(peer, mode);
+    pthread_rwlock_unlock(&dev->static_identity.lock);
+    assert(recv_packet(&p, 1, SOON_MS) == 1);
+    assert(session(&p, 0) == WG_SESSION_HYBRID);
+    assert(sent(&p, 0, WG_MESSAGE_INITIATION) == 0);
+    teardown(&p);
+    PASS("a handshake being started follows the new mode");
+}
+
+/* The mode changes at any moment of the first handshake: between choosing
+ * the message and recording it, or between the handshake and its keys. */
+static void test_change_anywhere_in_handshake(void)
+{
+    for (int round = 0; round < 300; round++) {
+        pair_t p;
+        setup(&p, WG_HANDSHAKE_MODE_CLASSICAL, WG_HANDSHAKE_MODE_HYBRID);
+        send_packet(&p, 0, 1);
+        struct timespec ts = {.tv_nsec = round % 75 * 10000L};
+        nanosleep(&ts, NULL);
+        set_mode(&p, 0, WG_HANDSHAKE_MODE_HYBRID);
+        wait_session(&p, 0, WG_SESSION_HYBRID);
+        teardown(&p);
+    }
+    PASS("HYBRID set at any moment of a handshake gives a hybrid session");
+}
+
+/* The thread that completed a classical handshake stops the retry timer only
+ * after the mode changed. The timer is the next handshake's by then. */
+static void test_change_before_timer_stops(wg_handshake_mode_t mode)
+{
+    const int side = mode == WG_HANDSHAKE_MODE_HYBRID ? 0 : 1;
+    pair_t p;
+    setup(&p, WG_HANDSHAKE_MODE_CLASSICAL, WG_HANDSHAKE_MODE_CLASSICAL);
+    expect_transit(&p, 0, 1);
+    expect_transit(&p, 1, 2);
+    struct wg_peer *peer =
+        wg_device_lookup_peer(p.side[side].dev, p.side[side ^ 1].pub.key);
+
+    /* HYBRID: side 0 starts one at once, and it is lost. HYBRID_REQUIRED:
+     * side 1 gives side 0 a moment to, but it does not. */
+    atomic_store(&p.side[0].lose, side == 0);
+    set_mode(&p, side, mode);
+    atomic_store(&p.side[0].lose, false);
+    wg_timers_handshake_complete(peer);
+    sleep_ms(side == 0 ? SOON_MS : 0);
+    wait_session(&p, side, WG_SESSION_HYBRID);
+    teardown(&p);
+    PASS("a handshake that just completed does not stop the next one's timer");
+}
+
+static atomic_int keygen_failures;
+static atomic_int keygen_logged;
+
+static int flaky_public_key(void *ctx, uint8_t pk[WG_MLKEM768_PUBLIC_KEY_LEN],
+                            const uint8_t seed[WG_MLKEM768_KEY_SEED_LEN])
+{
+    if (atomic_fetch_sub(&keygen_failures, 1) > 0)
+        return -1;
+    return test_mlkem768.public_key(ctx, pk, seed);
+}
+
+static void count_errors(void *ctx, wg_log_level_t level, const char *fmt, ...)
+{
+    (void)ctx, (void)fmt;
+    if (level == WG_LOG_ERROR)
+        atomic_fetch_add(&keygen_logged, 1);
+}
+
+/* One packet, and nothing else that would start a handshake again. */
+static void test_keygen_failure_is_retried(void)
+{
+    pair_t p;
+    wg_mlkem768_ops_t flaky = test_mlkem768;
+    flaky.public_key = flaky_public_key;
+    atomic_store(&keygen_failures, 1);
+    setup_down(&p, NO_MLKEM, WG_HANDSHAKE_MODE_HYBRID);
+    p.side[0].dev->logger = (wg_logger_t){.log = count_errors};
+    assert(wg_device_set_mlkem768(p.side[0].dev, &flaky, WG_HANDSHAKE_MODE_HYBRID) ==
+           WG_OK);
+    set_mode(&p, 0, WG_HANDSHAKE_MODE_HYBRID);
+    for (int i = 0; i < 2; i++)
+        assert(wg_device_up(p.side[i].dev) == WG_OK);
+    send_packet(&p, 0, 1);
+    assert(recv_packet(&p, 1, 2 * SOON_MS) == 1);
+    assert(atomic_load(&keygen_logged) == 1);
+    teardown(&p);
+    PASS("a failed ML-KEM key generation is logged and retried");
+}
+
 static void test_arguments(void)
 {
     pair_t p;
@@ -403,12 +565,25 @@ typedef struct {
     atomic_bool stop;
 } churn_t;
 
+/* As a rekey would. A hybrid session would otherwise outlast every change. */
+static void start_handshake(pair_t *p, int i)
+{
+    struct wg_peer *peer = wg_device_lookup_peer(p->side[i].dev, p->side[i ^ 1].pub.key);
+    pthread_rwlock_wrlock(&peer->handshake.lock);
+    peer->handshake.last_sent_handshake_ns = 0;
+    pthread_rwlock_unlock(&peer->handshake.lock);
+    wg_send_handshake_initiation(peer, false);
+}
+
 static void *churn_modes(void *arg)
 {
     churn_t *c = arg;
     unsigned n = 0;
     while (!atomic_load(&c->stop)) {
-        set_mode(c->p, c->side, (wg_handshake_mode_t)(n++ % 3));
+        wg_handshake_mode_t mode = (wg_handshake_mode_t)(n++ % 3);
+        set_mode(c->p, c->side, mode);
+        if (mode == WG_HANDSHAKE_MODE_CLASSICAL)
+            start_handshake(c->p, c->side);
         (void)session(c->p, c->side);
         sleep_ms(1);
     }
@@ -504,6 +679,14 @@ int main(void)
     test_require_on_running_tunnel();
     test_change_during_handshake(WG_HANDSHAKE_MODE_HYBRID);
     test_change_during_handshake(WG_HANDSHAKE_MODE_HYBRID_REQUIRED);
+    test_require_on_both(WG_HANDSHAKE_MODE_HYBRID);
+    test_require_on_both(WG_HANDSHAKE_MODE_CLASSICAL);
+    test_change_before_initiation(WG_HANDSHAKE_MODE_HYBRID);
+    test_change_before_initiation(WG_HANDSHAKE_MODE_HYBRID_REQUIRED);
+    test_change_anywhere_in_handshake();
+    test_change_before_timer_stops(WG_HANDSHAKE_MODE_HYBRID);
+    test_change_before_timer_stops(WG_HANDSHAKE_MODE_HYBRID_REQUIRED);
+    test_keygen_failure_is_retried();
     test_arguments();
     test_churn();
     return 0;

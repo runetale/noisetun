@@ -746,10 +746,28 @@ void wg_timers_handshake_initiated(struct wg_peer *peer)
     }
 }
 
+void wg_timers_handshake_deferred(struct wg_peer *peer)
+{
+    atomic_store(&peer->timers.handshake_attempts, 0);
+    if (timers_active(peer))
+        wg_timer_mod(peer->timers.retransmit_handshake,
+                     (uint64_t)WG_REPLACE_GRACE_MS * 1000000ULL);
+}
+
 void wg_timers_handshake_complete(struct wg_peer *peer)
 {
     if (timers_active(peer))
         wg_timer_del(peer->timers.retransmit_handshake);
+
+    /* wg_peer_set_handshake_mode() may have replaced or dropped the session
+     * since, and the timer just stopped was for the next one. Armed under
+     * the lock, so that one being started now arms it after this. */
+    pthread_rwlock_rdlock(&peer->handshake.lock);
+    if (peer->handshake.pending.state == WG_HANDSHAKE_CREATED_INITIATION)
+        wg_timers_handshake_initiated(peer);
+    else if (!atomic_load(&peer->keypairs.current) && !atomic_load(&peer->keypairs.next))
+        wg_timers_handshake_deferred(peer);
+    pthread_rwlock_unlock(&peer->handshake.lock);
 
     atomic_store(&peer->timers.handshake_attempts, 0);
     atomic_store(&peer->timers.sent_last_minute_handshake, false);

@@ -450,47 +450,96 @@ void wg_peer_expire_current_keypairs(wg_peer_t *peer)
     pthread_mutex_unlock(&peer->keypairs.lock);
 }
 
+/*
+ * The setter holds handshake.lock while it changes the mode and drops what
+ * the mode rules out. A handshake takes that lock to record itself and to
+ * install its keys, so it has either done so already, and is dropped here,
+ * or it has yet to, and then it sees the new mode.
+ */
 void wg_peer_set_handshake_mode(wg_peer_t *peer, wg_handshake_mode_t mode)
 {
-    pthread_rwlock_wrlock(&peer->handshake.lock);
-    bool changed = peer->handshake.mode != mode;
-    peer->handshake.mode = mode;
-    /* Started here, and no session yet. */
-    bool waiting = peer->handshake.pending.state == WG_HANDSHAKE_CREATED_INITIATION ||
-                   peer->handshake.pending.state == WG_HANDSHAKE_CONSUMED_RESPONSE;
-    bool waiting_classical = waiting && !peer->handshake.pending.hybrid;
-    pthread_rwlock_unlock(&peer->handshake.lock);
-    if (!changed || mode == WG_HANDSHAKE_MODE_CLASSICAL)
+    wg_noise_handshake_t *hs = &peer->handshake;
+    wg_noise_keypairs_t *kps = &peer->keypairs;
+    _Atomic(wg_noise_keypair_t *) *slots[] = {&kps->current, &kps->next, &kps->previous};
+    wg_noise_keypair_t *dropped[3] = {NULL, NULL, NULL};
+    const bool required = mode == WG_HANDSHAKE_MODE_HYBRID_REQUIRED;
+
+    pthread_rwlock_wrlock(&hs->lock);
+    bool changed = hs->mode != mode;
+    hs->mode = mode;
+    if (!changed || mode == WG_HANDSHAKE_MODE_CLASSICAL) {
+        pthread_rwlock_unlock(&hs->lock);
         return;
-
-    wg_noise_keypair_t *current = wg_noise_keypairs_get_current(&peer->keypairs);
-    bool had_session = current != NULL;
-    bool started_classical = current && !current->hybrid && current->i_am_initiator;
-    wg_noise_keypair_put(current);
-
-    bool start;
-    if (mode == WG_HANDSHAKE_MODE_HYBRID_REQUIRED) {
-        /* Everything classical goes, and that may be in next, previous or
-         * a handshake in progress even if current is hybrid. Start over
-         * rather than pick them out: the mode changes rarely. */
-        wg_peer_zero_and_flush(peer);
-        start = had_session || waiting;
-    } else {
-        /* As with rekeying, only the side that started the session replaces
-         * it, so that the two ends do not start handshakes at once. A
-         * classical initiation still waiting for its answer is replaced
-         * too, or its session would last until the next rekey. */
-        start = started_classical || waiting_classical;
     }
-    if (!start || !atomic_load(&peer->is_running))
-        return;
 
-    /* The mode changes rarely, often just after the session it replaces
-     * was made: do not let the rate limit hold this handshake back. */
-    pthread_rwlock_wrlock(&peer->handshake.lock);
-    peer->handshake.last_sent_handshake_ns = 0;
-    pthread_rwlock_unlock(&peer->handshake.lock);
-    wg_send_handshake_initiation(peer, false);
+    /* The newest session, complete or not: is it hybrid, and did this side
+     * start it? A responder's keys wait in next, an initiator's never do. */
+    bool classical = false;
+    bool ours = false;
+    const bool pending = hs->pending.state != WG_HANDSHAKE_ZEROED;
+    if (pending) {
+        classical = !hs->pending.hybrid;
+        ours = hs->pending.state == WG_HANDSHAKE_CREATED_INITIATION ||
+               hs->pending.state == WG_HANDSHAKE_CONSUMED_RESPONSE;
+    }
+
+    pthread_mutex_lock(&kps->lock);
+    wg_noise_keypair_t *current = atomic_load(&kps->current);
+    wg_noise_keypair_t *next = atomic_load(&kps->next);
+    if (!pending && next) {
+        classical = !next->hybrid;
+    } else if (!pending && current) {
+        classical = !current->hybrid;
+        ours = current->i_am_initiator;
+    }
+    if (required) {
+        for (size_t i = 0; i < 3; i++) {
+            wg_noise_keypair_t *kp = atomic_load(slots[i]);
+            if (kp && !kp->hybrid)
+                dropped[i] = atomic_exchange(slots[i], NULL);
+        }
+    }
+    pthread_mutex_unlock(&kps->lock);
+
+    /* A classical initiation still waiting for its answer is replaced in
+     * either mode, or its session would last until the next rekey. */
+    if (pending && classical && (ours || required)) {
+        wg_index_table_delete(&peer->device->index_table, hs->local_index);
+        wg_noise_handshake_clear_locked(hs);
+    }
+
+    /* As with rekeying, the side that started the session replaces it: if
+     * both did at once, each would drop the answer to its own initiation,
+     * and neither would try again for WG_REKEY_TIMEOUT. The other side may
+     * not be changing its mode, though, so where there is no key left this
+     * one only waits a moment.
+     *
+     * The mode changes rarely, often just after the session it replaces
+     * was made: do not let the rate limit hold the handshake back. */
+    const bool start = classical && ours;
+    const bool start_later = classical && !ours && required;
+    if (start)
+        hs->last_sent_handshake_ns = 0;
+    else if (start_later)
+        hs->last_sent_handshake_ns = wg_mono_ns() -
+                                     (uint64_t)WG_REKEY_TIMEOUT * 1000000000ULL +
+                                     WG_REPLACE_GRACE_MS * 1000000ULL;
+    pthread_rwlock_unlock(&hs->lock);
+
+    /* Outside the locks, as the last put frees the keypair. */
+    for (size_t i = 0; i < 3; i++) {
+        if (!dropped[i])
+            continue;
+        wg_index_table_delete(&peer->device->index_table, dropped[i]->local_index);
+        wg_noise_keypair_put(dropped[i]);
+    }
+
+    if (!atomic_load(&peer->is_running))
+        return;
+    if (start)
+        wg_send_handshake_initiation(peer, false);
+    else if (start_later)
+        wg_timers_handshake_deferred(peer);
 }
 
 void wg_peer_destroy(wg_peer_t *peer)
