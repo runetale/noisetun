@@ -77,6 +77,42 @@ typedef struct {
 WG_PACKED_END
 
 /*
+ * Hybrid Handshake Initiation (1348 bytes)
+ * -> e, es, e1, s, ss, {t}
+ *
+ * The initiation with an ephemeral ML-KEM-768 public key (e1) in it.
+ */
+WG_PACKED_BEGIN
+typedef struct {
+    wg_message_header_t header;
+    uint32_t sender_index;
+    uint8_t unencrypted_ephemeral[WG_NOISE_PUBLIC_KEY_LEN];
+    uint8_t encrypted_kem_public[WG_MLKEM768_PUBLIC_KEY_LEN + WG_AEAD_TAG_SIZE];
+    uint8_t encrypted_static[WG_NOISE_PUBLIC_KEY_LEN + WG_AEAD_TAG_SIZE];
+    uint8_t encrypted_timestamp[WG_NOISE_TIMESTAMP_LEN + WG_AEAD_TAG_SIZE];
+    wg_message_macs_t macs;
+} WG_PACKED wg_message_hybrid_initiation_t;
+WG_PACKED_END
+
+/*
+ * Hybrid Handshake Response (1196 bytes)
+ * <- e, ee, ekem1, se, psk, {}
+ *
+ * The response with the ML-KEM-768 ciphertext (ekem1) in it.
+ */
+WG_PACKED_BEGIN
+typedef struct {
+    wg_message_header_t header;
+    uint32_t sender_index;
+    uint32_t receiver_index;
+    uint8_t unencrypted_ephemeral[WG_NOISE_PUBLIC_KEY_LEN];
+    uint8_t encrypted_kem_ciphertext[WG_MLKEM768_CIPHERTEXT_LEN + WG_AEAD_TAG_SIZE];
+    uint8_t encrypted_nothing[0 + WG_AEAD_TAG_SIZE];
+    wg_message_macs_t macs;
+} WG_PACKED wg_message_hybrid_response_t;
+WG_PACKED_END
+
+/*
  * Cookie Reply (64 bytes)
  *
  * Layout: 4 + 4 + 24 + 32 = 64
@@ -110,10 +146,36 @@ static_assert(sizeof(wg_message_initiation_t) == WG_MESSAGE_INITIATION_SIZE,
               "initiation message must be 148 bytes");
 static_assert(sizeof(wg_message_response_t) == WG_MESSAGE_RESPONSE_SIZE,
               "response message must be 92 bytes");
+static_assert(sizeof(wg_message_hybrid_initiation_t) == WG_MESSAGE_HYBRID_INITIATION_SIZE,
+              "hybrid initiation message must be 1348 bytes");
+static_assert(sizeof(wg_message_hybrid_response_t) == WG_MESSAGE_HYBRID_RESPONSE_SIZE,
+              "hybrid response message must be 1196 bytes");
+static_assert(WG_MESSAGE_HYBRID_INITIATION_SIZE <= WG_MAX_SEGMENT_SIZE,
+              "a hybrid initiation must fit in WG_MAX_SEGMENT_SIZE");
 static_assert(sizeof(wg_message_cookie_reply_t) == WG_MESSAGE_COOKIE_REPLY_SIZE,
               "cookie reply message must be 64 bytes");
 static_assert(sizeof(wg_message_transport_t) == WG_MESSAGE_TRANSPORT_HEADER,
               "transport header must be 16 bytes");
+
+/* The exact size of a handshake message of this type, or 0 if the type is
+ * not a handshake message. */
+static inline size_t wg_handshake_message_size(uint32_t type)
+{
+    switch (type) {
+    case WG_MESSAGE_INITIATION:
+        return WG_MESSAGE_INITIATION_SIZE;
+    case WG_MESSAGE_RESPONSE:
+        return WG_MESSAGE_RESPONSE_SIZE;
+    case WG_MESSAGE_COOKIE_REPLY:
+        return WG_MESSAGE_COOKIE_REPLY_SIZE;
+    case WG_MESSAGE_HYBRID_INITIATION:
+        return WG_MESSAGE_HYBRID_INITIATION_SIZE;
+    case WG_MESSAGE_HYBRID_RESPONSE:
+        return WG_MESSAGE_HYBRID_RESPONSE_SIZE;
+    default:
+        return 0;
+    }
+}
 
 /* Portable LE32→host conversion for message type field.
  * On-wire format is always little-endian (WireGuard spec). */

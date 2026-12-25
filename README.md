@@ -43,6 +43,9 @@ anything else with a C FFI, and needs no Go runtime:
   library's own TUN and UDP code.
 - **Configuration** is the `wg(8)` text protocol (`wg_uapi_set` /
   `wg_uapi_get`), the same as wireguard-go's.
+- **Post-quantum, if both ends are noisetun:** an optional hybrid
+  handshake adds ML-KEM-768 to X25519; off by default and not part of
+  WireGuard. See [docs/hybrid-handshake.md](docs/hybrid-handshake.md).
 - **License:** Apache-2.0, so it can ship inside proprietary apps;
   wireguard-linux is GPL-2.0.
 

@@ -744,18 +744,11 @@ static void process_incoming_packet(wg_device_t *dev, uint8_t *buf, size_t pkt_l
 
     uint32_t msg_type = wg_message_type(buf, pkt_len);
 
-    /* ── Handshake messages (type 1/2/3) ── */
+    /* ── Handshake messages ── */
 
-    if (msg_type == WG_MESSAGE_INITIATION || msg_type == WG_MESSAGE_RESPONSE ||
-        msg_type == WG_MESSAGE_COOKIE_REPLY) {
-
-        /* Validate exact message size. */
-        if (msg_type == WG_MESSAGE_INITIATION && pkt_len != WG_MESSAGE_INITIATION_SIZE)
-            return;
-        if (msg_type == WG_MESSAGE_RESPONSE && pkt_len != WG_MESSAGE_RESPONSE_SIZE)
-            return;
-        if (msg_type == WG_MESSAGE_COOKIE_REPLY &&
-            pkt_len != WG_MESSAGE_COOKIE_REPLY_SIZE)
+    size_t handshake_size = wg_handshake_message_size(msg_type);
+    if (handshake_size != 0) {
+        if (pkt_len != handshake_size)
             return;
 
         wg_handshake_elem_t *elem = wg_handshake_elem_new();
@@ -786,7 +779,7 @@ static void process_incoming_packet(wg_device_t *dev, uint8_t *buf, size_t pkt_l
  * On SPSC push failure, mark DEAD so sequential receiver skips it.
  * ──────────────────────────────────────── */
 static void enqueue_inbound(wg_device_t *dev, struct wg_peer *peer,
-                            wg_inbound_elem_t *elem)
+                            wg_inbound_elem_t *elem, int w)
 {
     atomic_store_explicit(&elem->state, WG_ELEM_UNCRYPTED, memory_order_relaxed);
 #if WG_SEQ_INLINE
@@ -802,8 +795,6 @@ static void enqueue_inbound(wg_device_t *dev, struct wg_peer *peer,
         return;
     }
 
-    uint64_t idx = atomic_fetch_add_explicit(&dev->rtc.recv_rr, 1, memory_order_relaxed);
-    int w = (int)(idx % (uint64_t)dev->rtc.num_recv);
 
     /* Backpressure on SPSC push: emulate wireguard-go's blocking channel.
      * Phase 1: 32 PAUSE iterations (~2µs) — fast path for transient fullness.
@@ -921,6 +912,7 @@ void *wg_worker_udp_recv(void *arg)
         batch_size = 1;
     if (batch_size > WG_UDP_RECV_BATCH_MAX)
         batch_size = WG_UDP_RECV_BATCH_MAX;
+    batch_size = wg_wait_pool_batch_limit(dev->pool.inbound, batch_size);
 
     /* Pre-allocate inbound elements — recvmmsg writes directly into
      * element buffers, avoiding a memcpy per packet. */
@@ -968,7 +960,9 @@ void *wg_worker_udp_recv(void *arg)
 
         for (int i = 0; i < batch_size; i++)
             batch_sizes[i] = (int)WG_MAX_MESSAGE_SIZE;
-        memset(batch_eps, 0, (size_t)batch_size * sizeof(wg_endpoint_t));
+        /* batch_eps is not cleared here: recv sets the whole of each entry
+         * it returns (see wg_bind_ops_t), and nothing past those is read.
+         * Clearing all of them cost 5 KB of stores on every receive. */
 
         int n = bind.recv(bind.ctx, batch_bufs, batch_sizes, batch_size, batch_eps);
         if (n <= 0)
@@ -979,6 +973,7 @@ void *wg_worker_udp_recv(void *arg)
 
         /* Peers looked up in this batch stay in use until the exit below. */
         wg_peer_reader_enter(dev, &dev->udp_peer_gen);
+        int batch_w = -1;
 
         for (int i = 0; i < n; i++) {
             size_t pkt_len = (size_t)batch_sizes[i];
@@ -1024,12 +1019,12 @@ void *wg_worker_udp_recv(void *arg)
                 if (dev->inline_crypto) {
                     recv_elem_inline(dev, peer, elems[i]);
                 } else {
-                    enqueue_inbound(dev, peer, elems[i]);
+                    enqueue_inbound(
+                        dev, peer, elems[i],
+                        batch_worker(&dev->rtc.recv_rr, dev->rtc.num_recv, &batch_w));
                 }
                 elems[i] = NULL;
-            } else if (msg_type == WG_MESSAGE_INITIATION ||
-                       msg_type == WG_MESSAGE_RESPONSE ||
-                       msg_type == WG_MESSAGE_COOKIE_REPLY) {
+            } else if (wg_handshake_message_size(msg_type) != 0) {
                 process_incoming_packet(dev, batch_bufs[i], pkt_len, &batch_eps[i]);
             }
         }

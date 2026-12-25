@@ -115,6 +115,31 @@ static inline bool wg_elem_drop_ref(_Atomic int *refs)
     return atomic_fetch_sub_explicit(refs, 1, memory_order_acq_rel) == 1;
 }
 
+/* The crypto worker for the next element of a batch read from the TUN
+ * device or the socket (*picked starts at -1 for each batch).
+ *
+ * By default each element goes to the next worker in turn. With
+ * WG_DISPATCH_PER_BATCH, the worker is picked on the batch's first
+ * element and takes the whole batch. A sleeping worker costs a wakeup --
+ * a syscall and a context switch -- on the first element pushed to it,
+ * so when batches are small and the workers sleep between them, handing
+ * out elements in turn makes one wakeup per packet. On the built-in
+ * Linux TUN path, whose batches are large (GSO), per-batch dispatch made
+ * no difference to peak throughput and cost CPU (#61); an embedder with
+ * its own TUN path and small batches can turn it on (#69). Order does
+ * not depend on it: the peer's order queue keeps that. */
+#ifndef WG_DISPATCH_PER_BATCH
+#define WG_DISPATCH_PER_BATCH 0
+#endif
+
+static inline int batch_worker(_Atomic uint64_t *rr, int num, int *picked)
+{
+    if (!WG_DISPATCH_PER_BATCH || *picked < 0)
+        *picked =
+            (int)(atomic_fetch_add_explicit(rr, 1, memory_order_relaxed) % (uint64_t)num);
+    return *picked;
+}
+
 static inline bool wg_elem_kill(_Atomic int *state)
 {
     int expected = WG_ELEM_UNCRYPTED;
@@ -178,7 +203,7 @@ typedef struct {
  * from the UDP receive path into the handshake worker.
  * ──────────────────────────────────────── */
 typedef struct {
-    uint32_t msg_type; /* WG_MESSAGE_INITIATION / RESPONSE / COOKIE_REPLY */
+    uint32_t msg_type; /* any type wg_handshake_message_size() knows */
     uint8_t buffer[WG_MAX_MESSAGE_SIZE];
     size_t packet_len;
     wg_endpoint_t endpoint; /* source endpoint of the packet */
@@ -295,8 +320,11 @@ wg_error_t wg_send_handshake_initiation(struct wg_peer *peer, bool is_retry);
 /*
  * Create and send a handshake response, then derive session keys.
  * Called from handshake worker after consuming an initiation.
+ * remote_kem_public is the ML-KEM key from a hybrid initiation, which gets
+ * a hybrid response; NULL for a classical one.
  */
-wg_error_t wg_send_handshake_response(struct wg_peer *peer);
+wg_error_t wg_send_handshake_response(struct wg_peer *peer,
+                                      const uint8_t *remote_kem_public);
 
 /*
  * Send a cookie reply to a handshake message that failed MAC2

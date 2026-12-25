@@ -26,6 +26,11 @@ typedef struct {
     uint8_t static_private[WG_KEY_LEN];
     pthread_rwlock_t lock;
     bool has_identity;
+
+    /* Set only while the device is down, before any handshake runs, so
+     * read without the lock. */
+    bool has_mlkem;
+    wg_mlkem768_ops_t mlkem;
 } wg_noise_static_identity_t;
 
 /* Where the handshake in progress stands, named after the last message
@@ -50,6 +55,10 @@ typedef struct {
     uint8_t hash[WG_NOISE_HASH_LEN];
     uint8_t ephemeral_private[WG_KEY_LEN];
     uint8_t remote_ephemeral[WG_KEY_LEN];
+    /* Whether these are the hybrid messages, and then the initiator's
+     * ephemeral ML-KEM key, as the seed it expands from. */
+    bool hybrid;
+    uint8_t kem_seed[WG_MLKEM768_KEY_SEED_LEN];
 } wg_noise_pending_t;
 
 /* Handshake state for one peer. lock covers every field. */
@@ -62,12 +71,15 @@ typedef struct {
     uint8_t remote_static[WG_KEY_LEN];
     uint8_t preshared_key[WG_NOISE_SYMMETRIC_KEY_LEN];
     uint8_t precomputed_static_static[WG_KEY_LEN];
+    wg_handshake_mode_t mode;
 
     /* Kept from one handshake to the next. latest_timestamp is that of
-     * the newest initiation accepted, for replay protection. local_index
+     * the newest initiation accepted, for replay protection, and
+     * last_sent_timestamp that of the last one created. local_index
      * is set by the caller, from the index table, before a message is
      * created. */
     uint8_t latest_timestamp[WG_TIMESTAMP_LEN];
+    uint8_t last_sent_timestamp[WG_TIMESTAMP_LEN];
     uint64_t last_initiation_consumption_ns;
     uint64_t last_sent_handshake_ns; /* monotonic, for rate limiting */
     uint32_t local_index;
@@ -120,6 +132,7 @@ void wg_noise_precompute_static_static(wg_noise_handshake_t *hs);
  *
  * hs->local_index must be set first (from the index table).
  * On success the handshake state advances to CREATED_INITIATION.
+ * WG_ERR_HYBRID_REQUIRED, changing nothing, unless hs->mode is CLASSICAL.
  */
 wg_error_t wg_noise_handshake_create_initiation(wg_message_initiation_t *dst,
                                                 wg_noise_handshake_t *hs);
@@ -155,6 +168,8 @@ typedef struct {
     uint8_t remote_ephemeral[WG_KEY_LEN];
     uint8_t decrypted_static[WG_KEY_LEN];
     uint32_t sender_index;
+    bool hybrid;
+    uint8_t remote_kem_public[WG_MLKEM768_PUBLIC_KEY_LEN]; /* if hybrid */
 } wg_initiation_half_t;
 
 /*
@@ -198,6 +213,40 @@ wg_error_t wg_noise_handshake_create_response(wg_message_response_t *dst,
  */
 wg_error_t wg_noise_handshake_consume_response(wg_noise_handshake_t *hs,
                                                const wg_message_response_t *src);
+
+/* ────────────────────────────────────────
+ * The hybrid messages
+ *
+ * The same handshake with an ephemeral ML-KEM-768 exchange added (Noise
+ * IKhfs). All four need static_identity->mlkem and fail with WG_ERR_KEM
+ * without it. The state advances as it does for the classical ones.
+ * ──────────────────────────────────────── */
+
+/* Create a hybrid initiation (1348 bytes): -> e, es, e1, s, ss, {t} */
+wg_error_t
+wg_noise_handshake_create_hybrid_initiation(wg_message_hybrid_initiation_t *dst,
+                                            wg_noise_handshake_t *hs);
+
+/* Phase 1. half->remote_kem_public goes to create_hybrid_response. */
+wg_error_t wg_noise_consume_hybrid_initiation_decrypt_static(
+    wg_noise_static_identity_t *identity, const wg_message_hybrid_initiation_t *src,
+    wg_initiation_half_t *half);
+
+/* Phase 2. */
+wg_error_t
+wg_noise_consume_hybrid_initiation_commit(wg_noise_handshake_t *hs,
+                                          const wg_message_hybrid_initiation_t *src,
+                                          wg_initiation_half_t *half);
+
+/* Create a hybrid response (1196 bytes): <- e, ee, ekem1, se, psk, {}
+ * remote_kem_public is from the initiation being answered. */
+wg_error_t wg_noise_handshake_create_hybrid_response(
+    wg_message_hybrid_response_t *dst, wg_noise_handshake_t *hs,
+    const uint8_t remote_kem_public[WG_MLKEM768_PUBLIC_KEY_LEN]);
+
+wg_error_t
+wg_noise_handshake_consume_hybrid_response(wg_noise_handshake_t *hs,
+                                           const wg_message_hybrid_response_t *src);
 
 /* ────────────────────────────────────────
  * Monotonic time helper

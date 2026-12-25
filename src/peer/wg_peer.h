@@ -169,6 +169,14 @@ void wg_peer_zero_and_flush(wg_peer_t *peer);
 void wg_peer_expire_current_keypairs(wg_peer_t *peer);
 
 /*
+ * Set the handshake mode, and replace a classical session it no longer
+ * wants (see wg_device_set_peer_handshake). The caller holds the device's
+ * state_lock, or otherwise keeps the peer from being freed, and no other
+ * device lock.
+ */
+void wg_peer_set_handshake_mode(wg_peer_t *peer, wg_handshake_mode_t mode);
+
+/*
  * Destroy and free the peer.
  * The peer must already be stopped and removed from device data structures.
  */

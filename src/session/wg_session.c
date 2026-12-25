@@ -66,12 +66,25 @@ wg_error_t wg_begin_symmetric_session(wg_noise_handshake_t *hs, wg_noise_keypair
         return WG_ERR_HANDSHAKE_STATE;
     }
 
+    /* Checked under the lock the setter changes the mode under, and the keys
+     * go in before it is released: they are never there to be used, and the
+     * setter finds every classical keypair it has to drop. */
+    if (hs->mode == WG_HANDSHAKE_MODE_HYBRID_REQUIRED && !hs->pending.hybrid) {
+        wg_secure_zero(&hs->pending, sizeof(hs->pending));
+        wg_index_table_delete(table, hs->local_index);
+        hs->local_index = 0;
+        pthread_rwlock_unlock(&hs->lock);
+        free(kp);
+        return WG_ERR_HYBRID_REQUIRED;
+    }
+
     /* ── 2. Fill keypair fields ── */
     wg_noise_keypair_derive(kp, hs->pending.chaining_key, is_initiator);
     atomic_init(&kp->sending_counter, 0);
     wg_replay_counter_init(&kp->receiving_counter);
     kp->local_index = hs->local_index;
     kp->remote_index = hs->pending.remote_index;
+    kp->hybrid = hs->pending.hybrid;
 
     /* ── 3. Wipe the finished handshake (state becomes ZEROED) ── */
     wg_secure_zero(&hs->pending, sizeof(hs->pending));
@@ -79,18 +92,10 @@ wg_error_t wg_begin_symmetric_session(wg_noise_handshake_t *hs, wg_noise_keypair
     uint32_t local_index = hs->local_index;
     hs->local_index = 0;
 
-    pthread_rwlock_unlock(&hs->lock);
-
     /* ── 4. Remap index: handshake → keypair ── */
     wg_index_table_swap_for_keypair(table, local_index, kp);
 
-    /* ── 5. Rotate keypairs (matches wireguard-go logic) ──
-     *
-     * Safety: the gap between releasing hs->lock and acquiring kps->lock
-     * is safe because old_previous/current/next are read INSIDE kps->lock
-     * (below), not carried across the gap.  Any concurrent rotation by
-     * another thread is serialised by kps->lock, so we always see a
-     * consistent snapshot of the three pointers. */
+    /* ── 5. Rotate keypairs (matches wireguard-go logic) ── */
     pthread_mutex_lock(&kps->lock);
 
     wg_noise_keypair_t *old_previous =
@@ -120,8 +125,9 @@ wg_error_t wg_begin_symmetric_session(wg_noise_handshake_t *hs, wg_noise_keypair
     }
 
     pthread_mutex_unlock(&kps->lock);
+    pthread_rwlock_unlock(&hs->lock);
 
-    /* Release old keypairs outside the lock. */
+    /* Release old keypairs outside the locks. */
     if (is_initiator) {
         keypair_delete(table, old_previous);
         keypair_delete(table, old_current);

@@ -295,7 +295,7 @@ wg_error_t wg_peer_send_buffer(struct wg_peer *peer, uint8_t *buf, size_t len)
  * crypto dispatch).
  * ──────────────────────────────────────── */
 static void enqueue_outbound(wg_device_t *dev, struct wg_peer *peer,
-                             wg_outbound_elem_t *elem)
+                             wg_outbound_elem_t *elem, int w)
 {
     /* Always dual-enqueue: prev_queue (ordering) + SPSC (crypto dispatch).
      * Enables pipelining: crypto worker + sequential sender on separate threads.
@@ -312,8 +312,6 @@ static void enqueue_outbound(wg_device_t *dev, struct wg_peer *peer,
         return;
     }
 
-    uint64_t idx = atomic_fetch_add_explicit(&dev->rtc.send_rr, 1, memory_order_relaxed);
-    int w = (int)(idx % (uint64_t)dev->rtc.num_send);
 
     /* Backpressure on SPSC push: emulate wireguard-go's blocking channel.
      * Phase 1: 32 PAUSE iterations (~2µs) — fast path for transient fullness.
@@ -482,6 +480,7 @@ void *wg_worker_tun_read(void *arg)
         batch_size = 1;
     if (batch_size > 128)
         batch_size = 128;
+    batch_size = wg_wait_pool_batch_limit(dev->pool.outbound, batch_size);
 
     wg_outbound_elem_t **elems = calloc((size_t)batch_size, sizeof(*elems));
     uint8_t **bufs = calloc((size_t)batch_size, sizeof(*bufs));
@@ -565,6 +564,7 @@ void *wg_worker_tun_read(void *arg)
 
         struct wg_peer *cur_peer = NULL;
         wg_noise_keypair_t *kp = NULL;
+        int batch_w = -1;
 
         /* Destination IP cache: all GSO segments share the same dst,
          * so we skip the AllowedIPs trie lookup for ~97% of packets. */
@@ -659,7 +659,9 @@ void *wg_worker_tun_read(void *arg)
                         ib_n++;
                     }
                 } else {
-                    enqueue_outbound(dev, peer, elem);
+                    enqueue_outbound(
+                        dev, peer, elem,
+                        batch_worker(&dev->rtc.send_rr, dev->rtc.num_send, &batch_w));
                 }
                 elems[i] = NULL;
             } else {

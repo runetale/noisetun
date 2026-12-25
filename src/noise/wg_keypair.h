@@ -35,6 +35,7 @@ typedef struct wg_noise_keypair {
     uint64_t birthdate_ns; /* wg_mono_ns() when the keys were derived */
     bool has_keys;         /* set by wg_noise_keypair_derive() */
     bool i_am_initiator;
+    bool hybrid; /* ML-KEM went into the keys */
     uint32_t local_index;
     uint32_t remote_index;
 

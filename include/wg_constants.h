@@ -19,32 +19,53 @@
 #define WG_NOISE_CONSTRUCTION "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s"
 #define WG_NOISE_IDENTIFIER   "WireGuard v1 zx2c4 Jason@zx2c4.com"
 
+/* The post-quantum hybrid handshake: the same pattern with the hfs modifier
+ * (Noise extension "Hybrid Forward Secrecy"), which adds an ephemeral
+ * ML-KEM-768 exchange. Not part of WireGuard: both ends must be noisetun.
+ * See docs/hybrid-handshake.md. */
+#define WG_NOISE_HYBRID_CONSTRUCTION "Noise_IKhfs+psk2_25519+MLKEM768_ChaChaPoly_BLAKE2s"
+
 #define WG_NOISE_HASH_LEN          32
 #define WG_NOISE_SYMMETRIC_KEY_LEN 32
 #define WG_NOISE_PUBLIC_KEY_LEN    32
 #define WG_NOISE_TIMESTAMP_LEN     12
+
+/* --- ML-KEM-768 (FIPS 203) --- */
+#define WG_MLKEM768_PUBLIC_KEY_LEN  1184
+#define WG_MLKEM768_CIPHERTEXT_LEN  1088
+#define WG_MLKEM768_SHARED_LEN      32
+#define WG_MLKEM768_KEY_SEED_LEN    64 /* d || z, the seed form of the private key */
+#define WG_MLKEM768_ENCAPS_SEED_LEN 32 /* m */
 
 /* --- Message types (first 4 bytes, little-endian) --- */
 #define WG_MESSAGE_INITIATION   1
 #define WG_MESSAGE_RESPONSE     2
 #define WG_MESSAGE_COOKIE_REPLY 3
 #define WG_MESSAGE_TRANSPORT    4
+/* Unknown to stock WireGuard, which drops them. */
+#define WG_MESSAGE_HYBRID_INITIATION 5
+#define WG_MESSAGE_HYBRID_RESPONSE   6
 
 /* --- Message sizes (bytes) --- */
-#define WG_MESSAGE_INITIATION_SIZE   148
-#define WG_MESSAGE_RESPONSE_SIZE     92
-#define WG_MESSAGE_COOKIE_REPLY_SIZE 64
-#define WG_MESSAGE_TRANSPORT_HEADER  16
+#define WG_MESSAGE_INITIATION_SIZE        148
+#define WG_MESSAGE_RESPONSE_SIZE          92
+#define WG_MESSAGE_COOKIE_REPLY_SIZE      64
+#define WG_MESSAGE_TRANSPORT_HEADER       16
+#define WG_MESSAGE_HYBRID_INITIATION_SIZE 1348
+#define WG_MESSAGE_HYBRID_RESPONSE_SIZE   1196
 
 /* AEAD overhead: Poly1305 tag */
 #define WG_AEAD_TAG_SIZE 16
 
 /* --- Timers (seconds) --- */
-#define WG_REKEY_AFTER_TIME         120
-#define WG_REJECT_AFTER_TIME        180
-#define WG_REKEY_TIMEOUT            5
-#define WG_KEEPALIVE_TIMEOUT        10
-#define WG_REKEY_TIMEOUT_JITTER_MAX 0 /* 333ms, set at runtime in jiffies */
+#define WG_REKEY_AFTER_TIME            120
+#define WG_REJECT_AFTER_TIME           180
+#define WG_REKEY_TIMEOUT               5
+#define WG_KEEPALIVE_TIMEOUT           10
+#define WG_REKEY_TIMEOUT_JITTER_MAX_MS 333
+/* How long the side that did not start a session waits for the other to
+ * replace it, when HYBRID_REQUIRED leaves neither with a key. */
+#define WG_REPLACE_GRACE_MS 500
 
 /* --- Timer limits (nanoseconds, compile-time constants) --- */
 #define WG_REKEY_AFTER_TIME_NS  ((uint64_t)WG_REKEY_AFTER_TIME * 1000000000ULL)
@@ -89,16 +110,28 @@
 
 /* --- Queue sizes ---
  * MPMC encryption/decryption queues carry individual elements.
- * SPSC per-peer queues carry containers (1024, ~34 elems each). */
+ * SPSC per-peer queues carry containers (1024, ~34 elems each).
+ * A build for a microcontroller sets these smaller; keep
+ * WG_POOL_MAX_ELEMENTS above WG_QUEUE_STAGED_SIZE times the peers that
+ * can be waiting on a handshake at once, since staged packets hold their
+ * buffers until the handshake completes or the keys are zeroed. */
+#ifndef WG_QUEUE_OUTBOUND_SIZE
 #if WG_MEMORY_CONSTRAINED || defined(__ANDROID__)
 #define WG_QUEUE_OUTBOUND_SIZE 1024
-#define WG_QUEUE_INBOUND_SIZE  1024
 #else
 #define WG_QUEUE_OUTBOUND_SIZE 4096
-#define WG_QUEUE_INBOUND_SIZE  4096
+#endif
+#endif
+#ifndef WG_QUEUE_INBOUND_SIZE
+#if WG_MEMORY_CONSTRAINED || defined(__ANDROID__)
+#define WG_QUEUE_INBOUND_SIZE 1024
+#else
+#define WG_QUEUE_INBOUND_SIZE 4096
+#endif
 #endif
 
 /* Packet buffers per direction; 0 = allocated as needed, never capped. */
+#ifndef WG_POOL_MAX_ELEMENTS
 #if WG_MEMORY_CONSTRAINED
 #define WG_POOL_MAX_ELEMENTS 1024
 #elif defined(__ANDROID__)
@@ -106,10 +139,23 @@
 #else
 #define WG_POOL_MAX_ELEMENTS 0
 #endif
+#endif
 #define WG_QUEUE_CONTAINER_SIZE 1024 /* SPSC per-peer container queues */
+#ifndef WG_QUEUE_HANDSHAKE_SIZE
 #define WG_QUEUE_HANDSHAKE_SIZE 128
-#define WG_MAX_QUEUED_PACKETS   128
-#define WG_QUEUE_STAGED_SIZE    128
+#endif
+#define WG_MAX_QUEUED_PACKETS 128
+#ifndef WG_QUEUE_STAGED_SIZE
+#define WG_QUEUE_STAGED_SIZE 128
+#endif
+
+/* --- Timer threads ---
+ * Each peer timer gets its own thread unless this is 1, in which case one
+ * thread runs every timer in the process (wg_timers.c). Five threads per
+ * peer do not fit in a microcontroller's RAM. */
+#ifndef WG_TIMERS_SHARED_THREAD
+#define WG_TIMERS_SHARED_THREAD 0
+#endif
 
 /* --- Peer limits --- */
 #define WG_MAX_PEERS_PER_DEVICE (1U << 20)
@@ -120,12 +166,14 @@
 
 /* --- Packet sizes --- */
 #define WG_MIN_MESSAGE_SIZE 4
-#ifndef WG_MAX_SEGMENT_SIZE /* a host with no GSO/GRO of its own may set 1700 */
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+/* A build for a small device can set it to one packet as iOS does: a
+ * buffer is allocated at this size whether or not GSO/GRO fills it. */
+#ifdef WG_MAX_SEGMENT_SIZE
+/* set by the build */
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
 #define WG_MAX_SEGMENT_SIZE 1700 /* one packet: no GSO/GRO on iOS */
 #else
 #define WG_MAX_SEGMENT_SIZE 65535
-#endif
 #endif
 #define WG_DEFAULT_MTU 1420
 

@@ -16,6 +16,9 @@ and chaining key after each message, and the transport keys.
 same fixed inputs and compares every message, intermediate hash and chaining
 key, and transport key.
 
+`../wg_hybrid_vectors.h`, for the hybrid handshake that wireguard-go does not
+have, comes from `hybrid_vectors.py` instead; see the top of that file.
+
 ## Regenerate
 
     ./gen.sh [path/to/wireguard-go] [output.h]

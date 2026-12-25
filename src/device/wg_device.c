@@ -15,6 +15,7 @@
 #include "wg_logger.h"
 
 #include "../peer/wg_peer.h"
+#include "../session/wg_session.h"
 #include "../workers/wg_workers.h"
 #include "../workers/wg_seq_wake.h"
 
@@ -1252,6 +1253,83 @@ wg_error_t wg_device_set_private_key(wg_device_t *dev, const wg_key_t *private_k
     retire_peers(dev, removed_peers, removed_count);
     free(removed_peers);
 
+    return WG_OK;
+}
+
+/* ────────────────────────────────────────
+ * Hybrid handshake
+ * ──────────────────────────────────────── */
+
+static bool mode_is_valid(wg_handshake_mode_t mode)
+{
+    return mode == WG_HANDSHAKE_MODE_CLASSICAL || mode == WG_HANDSHAKE_MODE_HYBRID ||
+           mode == WG_HANDSHAKE_MODE_HYBRID_REQUIRED;
+}
+
+wg_error_t wg_device_set_mlkem768(wg_device_t *dev, const wg_mlkem768_ops_t *ops,
+                                  wg_handshake_mode_t default_mode)
+{
+    if (!dev || !ops || !ops->public_key || !ops->encapsulate || !ops->decapsulate ||
+        !mode_is_valid(default_mode))
+        return WG_ERR_INVALID_ARGUMENT;
+
+    pthread_mutex_lock(&dev->state_lock);
+    wg_error_t err = WG_ERR_INVALID_ARGUMENT;
+    if (wg_device_get_state(dev) == WG_DEVICE_STATE_DOWN) {
+        pthread_rwlock_wrlock(&dev->static_identity.lock);
+        dev->static_identity.mlkem = *ops;
+        dev->static_identity.has_mlkem = true;
+        pthread_rwlock_unlock(&dev->static_identity.lock);
+
+        pthread_rwlock_wrlock(&dev->peers.lock);
+        dev->default_handshake_mode = default_mode;
+        pthread_rwlock_unlock(&dev->peers.lock);
+        err = WG_OK;
+    }
+    pthread_mutex_unlock(&dev->state_lock);
+    return err;
+}
+
+wg_error_t wg_device_set_peer_handshake(wg_device_t *dev, const wg_key_t *public_key,
+                                        wg_handshake_mode_t mode)
+{
+    if (!dev || !public_key || !mode_is_valid(mode))
+        return WG_ERR_INVALID_ARGUMENT;
+
+    /* Peers are freed under state_lock (retire_peers), so holding it keeps
+     * this one while a handshake starts, which takes the identity lock and
+     * so must not run under peers.lock. */
+    pthread_mutex_lock(&dev->state_lock);
+    wg_error_t err = WG_OK;
+    struct wg_peer *peer = wg_device_lookup_peer(dev, public_key->key);
+    if (!peer)
+        err = WG_ERR_PEER_NOT_FOUND;
+    else if (mode != WG_HANDSHAKE_MODE_CLASSICAL && !dev->static_identity.has_mlkem)
+        err = WG_ERR_KEM;
+    else
+        wg_peer_set_handshake_mode(peer, mode);
+    pthread_mutex_unlock(&dev->state_lock);
+    return err;
+}
+
+wg_error_t wg_device_get_peer_session(wg_device_t *dev, const wg_key_t *public_key,
+                                      wg_session_kind_t *out)
+{
+    if (!dev || !public_key || !out)
+        return WG_ERR_INVALID_ARGUMENT;
+
+    pthread_rwlock_rdlock(&dev->peers.lock);
+    struct wg_peer *peer = wg_peer_map_lookup(&dev->peers, public_key->key);
+    wg_noise_keypair_t *kp = peer ? wg_noise_keypairs_get_current(&peer->keypairs) : NULL;
+    pthread_rwlock_unlock(&dev->peers.lock);
+    if (!peer)
+        return WG_ERR_PEER_NOT_FOUND;
+
+    if (wg_keypair_is_expired(kp))
+        *out = WG_SESSION_NONE;
+    else
+        *out = kp->hybrid ? WG_SESSION_HYBRID : WG_SESSION_CLASSICAL;
+    wg_noise_keypair_put(kp);
     return WG_OK;
 }
 
