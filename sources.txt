@@ -30,6 +30,7 @@ src/device/wg_prev_queue.c         all
 src/device/wg_queue.c              all
 src/device/wg_spsc.c               all
 src/device/wg_logger.c             all
+src/platform/wg_coop.c             all
 src/workers/wg_send.c              all
 src/workers/wg_receive.c           all
 src/workers/wg_handshake.c         all

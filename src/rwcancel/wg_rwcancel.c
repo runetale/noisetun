@@ -7,7 +7,9 @@
  * Reference: wireguard-go/rwcancel/rwcancel.go
  */
 
-#ifndef _WIN32 /* POSIX implementation — Windows is in wg_rwcancel_win.c */
+/* POSIX implementation. Windows is in wg_rwcancel_win.c, and
+ * WG_PLATFORM_BARE has no file descriptors to wait on. */
+#if !defined(_WIN32) && !defined(WG_PLATFORM_BARE)
 
 #include "wg_rwcancel.h"
 
@@ -242,4 +244,8 @@ void wg_rwcancel_destroy(wg_rwcancel_t *rwc)
     free(rwc);
 }
 
-#endif /* !_WIN32 */
+#else
+
+typedef int wg_rwcancel_unused; /* ISO C forbids an empty translation unit */
+
+#endif /* !_WIN32 && !WG_PLATFORM_BARE */

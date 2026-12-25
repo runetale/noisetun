@@ -6,6 +6,19 @@ string(REPLACE "-DNDEBUG" "" CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWI
 string(REPLACE "/DNDEBUG" "" CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE}")
 string(REPLACE "/DNDEBUG" "" CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO}")
 
+# Cooperative threads: the tests that need no OS TUN, socket bind or UAPI
+# socket. They run unchanged, on one OS thread.
+if(WG_PLATFORM_COOP)
+    foreach(t device device_ping_pong timers queue ratelimiter pools workers peer session
+              cookie replay transport indextable allowedips uapi_set pool_exhaustion)
+        add_executable(test_${t} test_${t}.c)
+        target_include_directories(test_${t} PRIVATE ${CMAKE_SOURCE_DIR}/src)
+        target_link_libraries(test_${t} PRIVATE wireguard)
+        add_test(NAME test_${t} COMMAND test_${t})
+    endforeach()
+    return()
+endif()
+
 # Windows: only the tests that do not need POSIX headers (pthread.h,
 # arpa/inet.h, unistd.h) build there yet.
 if(WIN32)

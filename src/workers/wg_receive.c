@@ -181,6 +181,7 @@ static inline void seq_wake_recv_wait(wg_device_t *dev, int spin_iters)
 #else
 static inline void seq_wake_recv_wait(wg_device_t *dev, int spin_iters)
 {
+    (void)dev;
     (void)spin_iters;
     sched_yield();
 }

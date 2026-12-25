@@ -32,6 +32,15 @@ option(WG_ASAN         "Enable AddressSanitizer + UBSan in Debug" ON)
 option(WG_TSAN         "Enable ThreadSanitizer in Debug"         OFF)
 option(WG_USE_OPENSSL  "Use OpenSSL for ChaCha20-Poly1305 AEAD (NEON on ARM64)" ON)
 option(WG_USE_IO_URING "Use io_uring for TUN/UDP I/O batching (Linux 5.6+)" OFF)
+option(WG_PLATFORM_COOP "Run the library's threads as fibers on one OS thread (docs/embedding.md)" OFF)
+
+if(WG_PLATFORM_COOP)
+    # The OpenSSL backend keeps per-thread state through pthread keys, and
+    # the sanitizers do not follow a stack switch they were not told about.
+    set(WG_USE_OPENSSL OFF)
+    set(WG_ASAN OFF)
+    set(WG_TSAN OFF)
+endif()
 
 if(WG_ASAN AND WG_TSAN)
     message(FATAL_ERROR "WG_ASAN and WG_TSAN cannot be enabled simultaneously")
@@ -150,7 +159,10 @@ endif()
 # ──────────────────────────────────────────
 # The source list lives in sources.txt, where other build systems can read
 # it too. Each line is "<path> <platforms>".
-if(WIN32)
+if(WG_PLATFORM_COOP)
+    # The host supplies the TUN and the bind; the OS ones need real threads.
+    set(_wg_platforms all)
+elseif(WIN32)
     set(_wg_platforms all windows)
 elseif(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$")
     set(_wg_platforms all posix linux)
@@ -172,6 +184,9 @@ foreach(_line IN LISTS _wg_source_lines)
 endforeach()
 
 add_library(wireguard STATIC ${WG_SOURCES})
+if(WG_PLATFORM_COOP)
+    target_compile_definitions(wireguard PUBLIC WG_PLATFORM_COOP=1)
+endif()
 # Unset: automatic (on for iOS). Set it to test the bounded pools elsewhere.
 if(DEFINED WG_MEMORY_CONSTRAINED)
     if(WG_MEMORY_CONSTRAINED)
@@ -252,7 +267,8 @@ endif()
 # Tools (standalone binaries)
 # ──────────────────────────────────────────
 option(WG_BUILD_TOOLS "Build standalone tools (wg-c daemon)" ON)
-if(WG_BUILD_TOOLS)
+# The daemon needs the OS TUN, the socket bind and the UAPI socket.
+if(WG_BUILD_TOOLS AND NOT WG_PLATFORM_COOP)
     add_subdirectory(tools)
 endif()
 
