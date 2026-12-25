@@ -57,6 +57,21 @@ void randombytes_buf(void *const buf, const size_t size)
     wg_bare_random(buf, size);
 }
 
+/* A value below upper_bound, each equally likely: values under
+ * 2^32 mod upper_bound are drawn again, as libsodium does. */
+uint32_t randombytes_uniform(const uint32_t upper_bound)
+{
+    uint32_t min, r;
+
+    if (upper_bound < 2)
+        return 0;
+    min = (1U + ~upper_bound) % upper_bound;
+    do {
+        wg_bare_random(&r, sizeof(r));
+    } while (r < min);
+    return r % upper_bound;
+}
+
 #else /* !WG_PLATFORM_BARE */
 
 typedef int wg_bare_sodium_unused; /* ISO C forbids an empty translation unit */
