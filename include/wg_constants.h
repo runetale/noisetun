@@ -120,10 +120,12 @@
 
 /* --- Packet sizes --- */
 #define WG_MIN_MESSAGE_SIZE 4
+#ifndef WG_MAX_SEGMENT_SIZE /* a host with no GSO/GRO of its own may set 1700 */
 #if defined(__APPLE__) && TARGET_OS_IPHONE
 #define WG_MAX_SEGMENT_SIZE 1700 /* one packet: no GSO/GRO on iOS */
 #else
 #define WG_MAX_SEGMENT_SIZE 65535
+#endif
 #endif
 #define WG_DEFAULT_MTU 1420
 
