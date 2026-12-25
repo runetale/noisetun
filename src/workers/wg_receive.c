@@ -959,7 +959,9 @@ void *wg_worker_udp_recv(void *arg)
 
         for (int i = 0; i < batch_size; i++)
             batch_sizes[i] = (int)WG_MAX_MESSAGE_SIZE;
-        memset(batch_eps, 0, (size_t)batch_size * sizeof(wg_endpoint_t));
+        /* batch_eps is not cleared here: recv sets the whole of each entry
+         * it returns (see wg_bind_ops_t), and nothing past those is read.
+         * Clearing all of them cost 5 KB of stores on every receive. */
 
         int n = bind.recv(bind.ctx, batch_bufs, batch_sizes, batch_size, batch_eps);
         if (n <= 0)

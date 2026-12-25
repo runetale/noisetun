@@ -74,6 +74,11 @@ typedef struct {
     void (*close)(void *ctx);
     int (*send)(void *ctx, uint8_t **bufs, int *sizes, int count,
                 const wg_endpoint_t *ep);
+    /* Up to `count` datagrams into bufs, their lengths into sizes. Returns
+     * how many, or a negative value once the bind is closed. Sets every
+     * field of eps[0] to eps[n - 1], the padding and the unused part of
+     * src_control included (start from a zeroed entry): the caller does not
+     * clear them first, and copies them whole. */
     int (*recv)(void *ctx, uint8_t **bufs, int *sizes, int count, wg_endpoint_t *eps);
     int (*set_mark)(void *ctx, uint32_t mark);
     int (*batch_size)(void *ctx);
