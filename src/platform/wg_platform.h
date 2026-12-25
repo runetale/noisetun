@@ -9,6 +9,14 @@
 #ifndef WG_PLATFORM_H
 #define WG_PLATFORM_H
 
+/* WG_PLATFORM_BARE: no operating system and no C library
+ * (platform/bare/wg_bare.h). Its threads are the cooperative ones, and the
+ * headers the POSIX branch below includes are its own
+ * (platform/bare/include). */
+#if defined(WG_PLATFORM_BARE) && !defined(WG_PLATFORM_COOP)
+#error "WG_PLATFORM_BARE needs WG_PLATFORM_COOP as well"
+#endif
+
 #ifdef _WIN32
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -385,8 +393,9 @@ static inline void wg_aligned_free(void *ptr)
 
 /* os_sync_wait_on_address (the macOS futex) ships in the macOS 14.4 SDK.
  * Older SDKs build the sched_yield()/pipe fallbacks only; newer ones
- * still check the running OS with __builtin_available. */
-#ifdef __APPLE__
+ * still check the running OS with __builtin_available. Cooperative threads
+ * (below) have no OS thread to park, so they never use it. */
+#if defined(__APPLE__) && !defined(WG_PLATFORM_COOP)
 #if __has_include(<os/os_sync_wait_on_address.h>)
 #include <os/os_sync_wait_on_address.h>
 #define WG_HAVE_OS_SYNC 1
@@ -401,6 +410,24 @@ static inline void wg_aligned_free(void *ptr)
 #define WG_HAVE_OS_SYNC 0
 #endif
 
+/* WG_PLATFORM_COOP: the library's threads become fibers on one OS thread
+ * (platform/wg_coop.h), for a host with one CPU and a polled main loop.
+ * The pthread names used from here on are redirected to it. */
+#ifdef WG_PLATFORM_COOP
+#if WG_USE_OPENSSL
+#error "WG_PLATFORM_COOP needs the libsodium AEAD backend (WG_USE_OPENSSL=0)"
+#endif
+#include "platform/wg_coop.h"
+#endif
+
 #endif /* _WIN32 */
+
+/* 1 when the library's threads are OS threads, which can be named and
+ * pinned to cores; 0 when they are fibers. */
+#ifdef WG_PLATFORM_COOP
+#define WG_HAVE_OS_THREADS 0
+#else
+#define WG_HAVE_OS_THREADS 1
+#endif
 
 #endif /* WG_PLATFORM_H */

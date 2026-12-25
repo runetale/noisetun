@@ -40,17 +40,28 @@ static void hex_encode(const uint8_t *data, size_t len, char *out)
     out[len * 2] = '\0';
 }
 
+static int hex_digit(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
 static bool hex_decode(const char *hex, size_t hex_len, uint8_t *out, size_t out_len)
 {
     if (hex_len != out_len * 2)
         return false;
 
     for (size_t i = 0; i < out_len; i++) {
-        unsigned int byte;
-        char tmp[3] = {hex[i * 2], hex[i * 2 + 1], '\0'};
-        if (sscanf(tmp, "%02x", &byte) != 1)
+        int hi = hex_digit(hex[i * 2]);
+        int lo = hex_digit(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0)
             return false;
-        out[i] = (uint8_t)byte;
+        out[i] = (uint8_t)(hi << 4 | lo);
     }
     return true;
 }

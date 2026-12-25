@@ -14,6 +14,10 @@
 #include <string.h>
 #include <time.h>
 
+#ifndef WG_HAVE_OS_THREADS
+#error "platform/wg_platform.h must come before WG_HAVE_OS_THREADS is tested"
+#endif
+
 /* ────────────────────────────────────────
  * Timed waits on the monotonic clock
  *
@@ -60,7 +64,7 @@ static int queue_timedwait(pthread_cond_t *cond, pthread_mutex_t *lock, int cond
 {
     uint64_t now = queue_mono_now_ns();
     uint64_t remain = deadline_ns > now ? deadline_ns - now : 0;
-#ifdef __APPLE__
+#if defined(__APPLE__) && WG_HAVE_OS_THREADS /* fibers have no relative wait */
     (void)cond_clock;
     struct timespec rel;
     rel.tv_sec = (time_t)(remain / 1000000000ULL);

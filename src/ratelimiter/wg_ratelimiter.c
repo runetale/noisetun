@@ -14,6 +14,10 @@
 #include <string.h>
 #include <time.h>
 
+#ifndef WG_HAVE_OS_THREADS
+#error "platform/wg_platform.h must come before WG_HAVE_OS_THREADS is tested"
+#endif
+
 /* ────────────────────────────────────────
  * Monotonic clock helper
  * ──────────────────────────────────────── */
@@ -92,7 +96,7 @@ static bool ip_equal(const uint8_t *a, const uint8_t *b, uint8_t len)
 static int cond_timedwait_mono(pthread_cond_t *cond, pthread_mutex_t *mutex,
                                int cond_clock, int64_t timeout_ns)
 {
-#ifdef __APPLE__
+#if defined(__APPLE__) && WG_HAVE_OS_THREADS
     (void)cond_clock;
     /* macOS: use relative timeout */
     struct timespec rel;
@@ -222,7 +226,7 @@ wg_error_t wg_ratelimiter_init(wg_ratelimiter_t *rl)
     pthread_mutex_init(&rl->gc_mutex, NULL);
 
     /* Use CLOCK_MONOTONIC condvar on Linux for reliable timed waits. */
-#if !defined(__APPLE__) && !defined(_WIN32)
+#if (!defined(__APPLE__) && !defined(_WIN32)) || !WG_HAVE_OS_THREADS
     {
         pthread_condattr_t attr;
         pthread_condattr_init(&attr);

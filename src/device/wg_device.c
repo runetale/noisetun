@@ -21,6 +21,10 @@
 
 #include <sodium.h>
 #include "platform/wg_platform.h"
+
+#ifndef WG_HAVE_OS_THREADS
+#error "platform/wg_platform.h must come before WG_HAVE_OS_THREADS is tested"
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -244,6 +248,7 @@ static int detect_topology(int ncpu, int *threads_per_core)
     return phys_cores;
 }
 
+#if WG_HAVE_OS_THREADS
 /* Build a CPU mask for a range of physical cores.
  * phys_start..phys_end (inclusive), including HT siblings. */
 static void build_core_mask(cpu_set_t *mask, int phys_start, int phys_end,
@@ -345,6 +350,7 @@ static void name_workers(wg_device_t *dev)
         }
     }
 }
+#endif /* WG_HAVE_OS_THREADS */
 #endif /* __linux__ */
 
 /* The RTC worker types embed wg_spsc_t, whose head and tail are _Alignas(64)
@@ -376,7 +382,11 @@ static wg_error_t up_locked(wg_device_t *dev)
     pthread_rwlock_unlock(&dev->net.lock);
 
     /* Detect CPU topology. */
+#if WG_HAVE_OS_THREADS
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+#else
+    long ncpu = 1; /* fibers take turns on one CPU */
+#endif
     if (ncpu < 1)
         ncpu = 1;
     if (ncpu > 64)
@@ -388,7 +398,11 @@ static wg_error_t up_locked(wg_device_t *dev)
     dev->threads_per_core = 1;
     dev->phys_cores = (int)ncpu;
 #endif
-#if defined(__APPLE__)
+#if !WG_HAVE_OS_THREADS
+    /* Fibers on one OS thread: crypto workers could only take turns, and
+     * their queues park on OS primitives that fibers do not have. */
+    dev->inline_crypto = true;
+#elif defined(__APPLE__)
     /* utun hands over one packet per read, so the pipeline's hand-offs
      * cost more than parallel crypto gains: one thread each way was 30%
      * faster than eight workers plus sequential threads at half the CPU
@@ -400,9 +414,11 @@ static wg_error_t up_locked(wg_device_t *dev)
     /* Experiment knob: WG_INLINE_CRYPTO=1 forces the single-thread
      * data path (no crypto workers, no sequential threads), 0 forces
      * the pipeline. */
+#if WG_HAVE_OS_THREADS
     const char *inline_env = getenv("WG_INLINE_CRYPTO");
     if (inline_env && *inline_env)
         dev->inline_crypto = atoi(inline_env) != 0;
+#endif
 
     wg_log_verbose(dev, "CPU topology: %d vCPU, %d physical cores, %d threads/core",
                    dev->ncpu, dev->phys_cores, dev->threads_per_core);
@@ -510,7 +526,7 @@ static wg_error_t up_locked(wg_device_t *dev)
     }
 
     /* Pin worker threads to specific CPU cores (Linux only). */
-#ifdef __linux__
+#if defined(__linux__) && WG_HAVE_OS_THREADS
     name_workers(dev);
     pin_workers(dev);
 #endif
@@ -969,7 +985,7 @@ wg_error_t wg_device_bind_update(wg_device_t *dev)
     /* Start new recv thread. */
     if (pthread_create(&dev->workers.udp_recv, NULL, wg_worker_udp_recv, dev) == 0) {
         dev->workers.udp_recv_started = true;
-#ifdef __linux__
+#if defined(__linux__) && WG_HAVE_OS_THREADS
         pthread_setname_np(dev->workers.udp_recv, "wg-udp-recv");
 #ifndef __ANDROID__ /* no pinning there (pin_workers) */
         /* Re-pin udp_recv after bind_update recreation. */

@@ -8,9 +8,13 @@
 #include "wg_spsc.h"
 
 #include "platform/wg_platform.h"
+
+#ifndef WG_HAVE_OS_THREADS
+#error "platform/wg_platform.h must come before WG_HAVE_OS_THREADS is tested"
+#endif
 #include <stdlib.h>
 #include <string.h>
-#ifndef _WIN32
+#if !defined(_WIN32) && WG_HAVE_OS_THREADS
 #include <fcntl.h>
 #include <unistd.h>
 #ifdef __linux__
@@ -19,6 +23,7 @@
 #endif
 #endif
 
+#if WG_HAVE_OS_THREADS /* fibers yield instead of spinning: wg_spsc_pop */
 #ifdef __linux__
 /* How long a consumer spins for an item before it blocks on the eventfd
  * (Linux). A time, not a count of spin-loop hints, for the same reason
@@ -72,6 +77,7 @@ static inline bool spsc_spin_continue(const wg_spsc_t *q, int spin, uint64_t sta
     return spin < q->spin_limit;
 #endif
 }
+#endif /* WG_HAVE_OS_THREADS */
 
 /* ──────────────────────────────────────── */
 
@@ -118,6 +124,12 @@ wg_error_t wg_spsc_init(wg_spsc_t *q, size_t capacity)
         q->items = NULL;
         return WG_ERR_NO_MEMORY;
     }
+#elif !WG_HAVE_OS_THREADS
+    /* Fibers wait by yielding (wg_spsc_pop), so nothing has to wake them. */
+    q->wake_fd = -1;
+#ifndef __linux__
+    q->wake_write_fd = -1;
+#endif
 #elif defined(__linux__)
     q->wake_fd = eventfd(0, EFD_CLOEXEC);
     if (q->wake_fd < 0) {
@@ -151,7 +163,7 @@ void wg_spsc_destroy(wg_spsc_t *q)
     if (q->wake_event)
         CloseHandle(q->wake_event);
     q->wake_event = NULL;
-#else
+#elif WG_HAVE_OS_THREADS
     if (q->wake_fd >= 0)
         close(q->wake_fd);
 #ifndef __linux__
@@ -187,7 +199,7 @@ static inline void wake_consumer(wg_spsc_t *q)
         atomic_exchange_explicit(&q->consumer_waiting, false, memory_order_acq_rel)) {
 #ifdef _WIN32
         SetEvent(q->wake_event);
-#else
+#elif WG_HAVE_OS_THREADS
 #ifdef __APPLE__
         /* Bump the word first: a consumer that already passed its
          * recheck waits for this exact change. */
@@ -270,6 +282,12 @@ wg_error_t wg_spsc_pop(wg_spsc_t *q, void **out)
             *out = NULL;
             return WG_ERR_DEVICE_CLOSED;
         }
+
+#if !WG_HAVE_OS_THREADS
+        /* Fibers: the producer runs only once we yield, and blocking the
+         * OS thread on the wake fd would stop it too. */
+        sched_yield();
+#else
 
         /* Spin-wait briefly before blocking on eventfd.
          * With container pattern, the SPSC has fewer entries (1 per TUN read
@@ -366,6 +384,7 @@ wg_error_t wg_spsc_pop(wg_spsc_t *q, void **out)
 #endif
 
         atomic_store_explicit(&q->consumer_waiting, false, memory_order_relaxed);
+#endif /* WG_HAVE_OS_THREADS */
     }
 }
 
@@ -424,7 +443,7 @@ void wg_spsc_close(wg_spsc_t *q)
     /* Wake consumer if blocked */
 #ifdef _WIN32
     SetEvent(q->wake_event);
-#else
+#elif WG_HAVE_OS_THREADS
 #ifdef __APPLE__
     atomic_fetch_add_explicit(&q->wake_word, 1, memory_order_release);
 #if WG_HAVE_OS_SYNC
@@ -460,7 +479,7 @@ void wg_spsc_flush(wg_spsc_t *q, void (*free_fn)(void *))
 #ifdef _WIN32
     if (q->wake_event)
         ResetEvent(q->wake_event);
-#else
+#elif WG_HAVE_OS_THREADS
     if (q->wake_fd >= 0) {
         uint64_t dummy;
         int flags = fcntl(q->wake_fd, F_GETFL);

@@ -37,6 +37,10 @@
 #include <string.h>
 #include <time.h>
 
+#ifndef WG_HAVE_OS_THREADS
+#error "platform/wg_platform.h must come before WG_HAVE_OS_THREADS is tested"
+#endif
+
 /* ────────────────────────────────────────
  * Platform-specific timed wait
  *
@@ -60,7 +64,7 @@ static uint64_t mono_now_ns(void)
 static int cond_timedwait_mono(pthread_cond_t *cond, pthread_mutex_t *lock,
                                int cond_clock, uint64_t deadline_ns)
 {
-#ifdef __APPLE__
+#if defined(__APPLE__) && WG_HAVE_OS_THREADS
     /* macOS: compute relative timeout from monotonic clock */
     (void)cond_clock;
     uint64_t now = mono_now_ns();
@@ -372,7 +376,7 @@ void wg_timer_destroy(wg_timer_t *timer)
 static void *timer_thread_fn(void *arg)
 {
     wg_timer_t *timer = (wg_timer_t *)arg;
-#ifdef __linux__
+#if defined(__linux__) && WG_HAVE_OS_THREADS
     pthread_setname_np(pthread_self(), "wg-timer");
 #endif
 
@@ -438,7 +442,7 @@ wg_timer_t *wg_timer_new(struct wg_peer *peer, wg_timer_fn callback)
 
     pthread_mutex_init(&timer->lock, NULL);
 
-#ifdef __APPLE__
+#if defined(__APPLE__) && WG_HAVE_OS_THREADS
     /* macOS: no pthread_condattr_setclock; use default (REALTIME).
      * cond_timedwait_mono() uses pthread_cond_timedwait_relative_np. */
     pthread_cond_init(&timer->cond, NULL);

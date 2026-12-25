@@ -74,6 +74,40 @@ This is how a mesh VPN client with its own ICE/relay bind and TUN wrapper embeds
 | `wg_tunnel_disable_roaming(t)` | As `wg_device_disable_roaming`. |
 | `wg_tunnel_stop(t)` | Stop the tunnel and close the fd and the sockets. |
 
+## One OS thread: `WG_PLATFORM_COOP`
+
+The library starts threads of its own: a TUN reader, a UDP receiver, a handshake worker, a rate-limiter sweep, and one per timer. On a host with one CPU and a polled main loop (a kernel without a scheduler, an event loop that must not block) build with `WG_PLATFORM_COOP` and they become fibers on the caller's thread instead. Nothing runs in parallel and nothing is preempted.
+
+- **Build:** `-DWG_PLATFORM_COOP=ON` with CMake. Without CMake, define `WG_PLATFORM_COOP` and compile only the `all` lines of `sources.txt`; pthreads is not linked. The AEAD backend is libsodium (`WG_USE_OPENSSL` is not supported), and packets are encrypted and decrypted inline, without the crypto workers.
+- **Drive it:** call `wg_coop_yield()` from the main loop. Each call lets every fiber run once, up to the point where it waits again. Calls into the library (`wg_device_up`, `wg_uapi_set`, `wg_device_close`, ...) yield by themselves while they wait.
+- **Your TUN and bind must not block the thread.** When `read` or `recv` has nothing, loop on `wg_coop_yield()` until it does or until `cancel` was called. A call that blocks the OS thread stops every fiber, the timers included.
+- **Stacks:** each fiber has its own, 256 KiB unless `wg_coop_set_stack_size()` is called before the device is created. A peer adds five timer fibers.
+- **Targets:** x86-64 (System V) and AArch64. It still needs a C library: `malloc`, `clock_gettime`, and the socket-address headers. `WG_PLATFORM_BARE`, next, supplies them.
+
+`src/platform/wg_coop.h` has the details. CI does not build this configuration yet; `cmake -DWG_PLATFORM_COOP=ON` builds the 16 tests that need no OS TUN or socket.
+
+## No operating system: `WG_PLATFORM_BARE`
+
+For a kernel, a UEFI image or firmware: `WG_PLATFORM_COOP` plus the C library functions the library and libsodium call, built on what the host hands over. The result is one archive that needs nothing from outside.
+
+- **Build:** `scripts/build_bare.sh <libsodium source tree> [<output directory>]` writes `libnoisetun_bare.a`: the library, the part of libsodium it uses (15 files, portable C only), and `src/platform/bare/`. It ends by listing the symbols the archive still needs, which must be none. The default compiler is `zig cc -target x86_64-freestanding-none`; set `CC`, `AR` and `NM` for another, and put what your ABI needs in `CFLAGS` (`-mno-red-zone`, a code model, `-fpie`).
+- **Start it:** fill in a `wg_bare_host_t` (`src/platform/bare/wg_bare.h`) and call `wg_bare_init()` before anything else. The host gives:
+  - one memory region, which is the heap for every allocation;
+  - a monotonic clock in nanoseconds;
+  - the time since the Unix epoch, required: it must not fall behind across restarts, and it must advance as finely as the monotonic clock (see below);
+  - random bytes fit for keys;
+  - where a log line goes, and what to do on a fatal error.
+- **Drive it** as any cooperative host: your TUN and bind, and `wg_coop_yield()` from the main loop.
+- **Memory:** two connected devices with one peer each, passing a few packets, peak at 10 to 11 MiB of heap in the tests, fiber stacks included. That is a floor, not a size to give the heap: the packet pools grow with traffic, and they are capped only on iOS, on Android and with `WG_MEMORY_CONSTRAINED=1`. With that set, the test that drains the pools peaks near 81 MiB. `wg_bare_heap_peak()` reports what a run used.
+- **What is left out:** the OS TUNs and binds, the UAPI socket server, `wg_tunnel_*`, and `wg_rwcancel`. `wg_uapi_set` and `wg_uapi_get` on a buffer are there. The default logger writes to the host's log hook. Floating-point `printf` conversions are not supported.
+- **Vector code:** libsodium is built without its SSE and AVX implementations, so ChaCha20-Poly1305 is the portable C one (64-bit limbs where the compiler has a 128-bit integer).
+- **Not from an interrupt handler:** the heap and the fibers take no locks. Poll the network card from the main loop and call the library there.
+- **Calling convention:** the System V ABI as the compiler uses it: a 16-byte aligned stack at each call, the direction flag clear, and SSE enabled on x86-64. A fiber that overruns its stack is caught only at its next switch; there is no guard page.
+
+**The wall clock matters.** A handshake initiation carries a timestamp, and a peer drops one that is not later than the last it accepted from the same key. A host that restarts with its clock back at zero cannot handshake again until the peer forgets it (a restart of the peer, or removing and adding the key). Give `realtime_ns` a clock that survives restarts: an RTC, UEFI `GetTime`, or a counter kept in non-volatile storage. Timed waits read the same clock, so read the source once at start and add the monotonic time since, rather than return a value that steps once a second.
+
+**Testing:** `scripts/test_bare.sh <libsodium source tree>` builds the archive and links 21 of the library's tests, and one for the bare C library itself, against it with no C library. Each runs as a Linux x86-64 process that makes system calls only (`tests/bare/bare_linux.c`), reports the heap it used, and fails if it returns with anything not freed. Set `RUN` to run them elsewhere, for example `RUN="qemu-x86_64"`. CI does not run this yet.
+
 ## Platform notes
 
 ### Memory
