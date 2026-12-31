@@ -772,6 +772,13 @@ static wg_error_t change_state(wg_device_t *dev, wg_device_state_t want)
 wg_error_t wg_device_new(wg_device_t **out, const wg_tun_ops_t *tun,
                          const wg_bind_ops_t *bind, const wg_logger_t *logger)
 {
+    /* The handshake's starting hash and chaining key. A device made without
+     * them handshakes only with another that also lacks them, and with no
+     * other WireGuard. */
+    wg_error_t init_err = wg_init();
+    if (init_err != WG_OK)
+        return init_err;
+
     /* Allocate with 64-byte alignment: -march=native on AVX2/AVX-512 CPUs
      * generates vmovdqa for struct copies, which faults on < 32-byte alignment.
      * calloc only guarantees 16-byte alignment on x86_64 glibc. */

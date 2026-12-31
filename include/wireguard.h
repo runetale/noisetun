@@ -113,6 +113,8 @@ wg_logger_t wg_logger_default(wg_log_level_t min_level);
 /* ────────────────────────────────────────
  * Device lifecycle
  * ──────────────────────────────────────── */
+
+/* Calls wg_init() itself, so a caller need not. */
 wg_error_t wg_device_new(wg_device_t **out, const wg_tun_ops_t *tun,
                          const wg_bind_ops_t *bind, const wg_logger_t *logger);
 
@@ -280,6 +282,13 @@ void wg_key_zero(wg_key_t *k);
 /* ────────────────────────────────────────
  * Module init / cleanup
  * ──────────────────────────────────────── */
+
+/*
+ * Initializes libsodium and computes the handshake's starting hash and
+ * chaining key. Safe to call more than once and from several threads.
+ * wg_device_new and wg_tunnel_start call it; call it yourself only to use
+ * the library before the first device exists.
+ */
 wg_error_t wg_init(void);
 void wg_cleanup(void);
 
