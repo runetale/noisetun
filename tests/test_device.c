@@ -7,6 +7,7 @@
 
 #include "../src/crypto/wg_crypto.h"
 #include "../src/device/wg_device.h"
+#include "../src/noise/wg_noise.h"
 #include "../src/peer/wg_peer.h"
 
 #include <assert.h>
@@ -42,6 +43,21 @@ static void test_new_close(void)
 {
     wg_device_t *dev = NULL;
     wg_error_t err = wg_device_new(&dev, NULL, NULL, NULL);
+
+    /* Nothing in this process has called wg_init(). The device must have:
+     * with these left at zero it handshakes with another such device and
+     * with no other WireGuard. The values are BLAKE2s(construction) and
+     * BLAKE2s(that || identifier), computed outside this library. */
+    static const uint8_t chaining_key[32] = {
+        0x60, 0xe2, 0x6d, 0xae, 0xf3, 0x27, 0xef, 0xc0, 0x2e, 0xc3, 0x35,
+        0xe2, 0xa0, 0x25, 0xd2, 0xd0, 0x16, 0xeb, 0x42, 0x06, 0xf8, 0x72,
+        0x77, 0xf5, 0x2d, 0x38, 0xd1, 0x98, 0x8b, 0x78, 0xcd, 0x36};
+    static const uint8_t hash[32] = {0x22, 0x11, 0xb3, 0x61, 0x08, 0x1a, 0xc5, 0x66,
+                                     0x69, 0x12, 0x43, 0xdb, 0x45, 0x8a, 0xd5, 0x32,
+                                     0x2d, 0x9c, 0x6c, 0x66, 0x22, 0x93, 0xe8, 0xb7,
+                                     0x0e, 0xe1, 0x9c, 0x65, 0xba, 0x07, 0x9e, 0xf3};
+    assert(memcmp(wg_noise_handshake_init_chaining_key, chaining_key, 32) == 0);
+    assert(memcmp(wg_noise_handshake_init_hash, hash, 32) == 0);
     assert(err == WG_OK);
     assert(dev != NULL);
     assert(wg_device_get_state(dev) == WG_DEVICE_STATE_DOWN);
